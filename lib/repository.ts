@@ -1,0 +1,89 @@
+// One interface, two implementations: deterministic demo data (default,
+// runs fully before live Supabase exists) and Supabase (anon key + the
+// admin's own TOTP-verified JWT — never the service-role key in a browser).
+//
+// Note what this interface does NOT offer, because the tested schema doesn't:
+// no raw pets/medical table reads, no price writes, no audit edits, no
+// impersonation. Sensitive pet data exists only behind requestBreakGlass().
+import type {
+  Analytics, AuditEntry, Content, DateRange, Messaging, Operations, Overview,
+  PetSensitive, Privacy, ReferenceItem, Session, SettingsData, Subscriptions,
+  Support, Trust, UserDetail, AdminUserRow, UsersStats, OfferConfig, Announcement,
+} from "./types";
+import { DemoRepository } from "./demo/repository";
+import { SupabaseRepository } from "./supabase/repository";
+
+export interface AdminRepository {
+  readonly mode: "demo" | "supabase";
+  signIn(email: string, password: string): Promise<{ needsTotp: boolean }>;
+  verifyTotp(code: string): Promise<Session>;
+  demoSession(): Session | null;
+
+  overview(range: DateRange): Promise<Overview>;
+  analytics(range: DateRange): Promise<Analytics>;
+  users(filters: { q?: string; country?: string; plan?: string; status?: string }): Promise<AdminUserRow[]>;
+  user(id: string): Promise<UserDetail | null>;
+  /** One pet, a real reason, <=4h, read-only; the grant and every read are audited. */
+  requestBreakGlass(petId: string, reason: string, opts?: { ticket?: string; minutes?: number }): Promise<PetSensitive>;
+  usersStats(): Promise<UsersStats>;
+  grantPremium(userId: string, duration: string, reason: string): Promise<void>;
+  extendTrial(userId: string, days: number, reason: string): Promise<void>;
+  revokeBreakGlass(grantId: string): Promise<void>;
+  setAccountStatus(userId: string, status: "active"|"suspended", reason: string): Promise<void>;
+  accountAction(userId: string, action: "force_sign_out"|"resend_otp"|"comp_premium", reason: string): Promise<void>;
+  addSupportNote(userId: string, body: string): Promise<void>;
+
+  subscriptions(range: DateRange): Promise<Subscriptions>;
+  setProductOffered(productId: string, offered: boolean): Promise<void>;
+  revokeGrant(grantId: string, reason: string): Promise<void>;
+  replayWebhook(eventId: string): Promise<void>;
+  saveOfferConfig(cfg: OfferConfig): Promise<void>;
+  createPromo(code: string, description: string, expires: string): Promise<void>;
+  setPromoActive(code: string, active: boolean): Promise<void>;
+  updateRefund(id: string, status: "approved"|"declined"): Promise<void>;
+  checkPriceSync(): Promise<string>;
+
+  content(): Promise<Content>;
+  saveConfigDraft(values: Record<string, string>, note: string): Promise<void>;
+  publishConfig(version: number): Promise<void>;
+  rollbackConfig(version: number): Promise<void>; // rollback = new version, never a rewrite
+  setFeatureFlag(key: string, enabled: boolean, rollout: number): Promise<void>;
+  saveAnnouncement(a: Omit<Announcement, "id"> & { id?: string }): Promise<void>;
+  setMaintenance(m: { enabled: boolean; message: string; minVersion: string; forceBelow: string }): Promise<void>;
+
+  reference(): Promise<ReferenceItem[]>;
+  transitionReference(id: string, to: ReferenceItem["status"], reviewer?: string): Promise<void>;
+  markReferenceChecked(id: string): Promise<void>;
+
+  support(range: DateRange): Promise<Support>;
+  updateTicket(id: string, patch: { status?: string; priority?: string; note?: string }): Promise<void>;
+  logExport(what: string): Promise<void>;
+
+  messaging(range: DateRange): Promise<Messaging>;
+  cleanPushTokens(): Promise<number>;
+  createCampaign(name: string, audience: string): Promise<void>;
+  privacy(range: DateRange): Promise<Privacy>;
+  updateDataRequest(id: string, status: string, evidence?: string): Promise<void>;
+
+  trust(range: DateRange): Promise<Trust>;
+  setBlock(id: string, active: boolean, reason: string): Promise<void>;
+  saveRateLimits(rules: Trust["rules"]): Promise<void>;
+  resolveAbuse(id: string): Promise<void>;
+
+  operations(range: DateRange): Promise<Operations>;
+  scheduleRestoreTest(date: string): Promise<void>;
+  audit(range: DateRange): Promise<AuditEntry[]>; // append-only; no update/delete exists
+  settings(): Promise<SettingsData>;
+  upsertAdmin(email: string, role: string, active: boolean): Promise<void>;
+}
+
+export function isDemoMode(): boolean {
+  if (process.env.NEXT_PUBLIC_ADMIN_DEMO_MODE === "true") return true;
+  return !process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+}
+
+let instance: AdminRepository | null = null;
+export function repo(): AdminRepository {
+  if (!instance) instance = isDemoMode() ? new DemoRepository() : new SupabaseRepository();
+  return instance;
+}
