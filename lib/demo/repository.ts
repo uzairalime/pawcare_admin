@@ -155,7 +155,11 @@ export class DemoRepository implements AdminRepository {
     this.auditLog.unshift({ id: `audit-${++this.counter}`, at: new Date().toISOString(), actor: "uzair@pawcare.example (demo)", action, targetType, target, reason, before, after });
   }
 
-  async signIn() { return { needsTotp: true }; }
+  async signIn() { return { needsTotp: true, needsEnrolment: false }; }
+  async requestEmailCode() { /* demo: no email leaves the building */ }
+  async verifyEmailCode() { return { needsTotp: true, needsEnrolment: false }; }
+  async enrolTotp(): Promise<{ factorId: string; qrCode: string; secret: string }> { throw new Error("Demo mode has no authenticator to enrol."); }
+  async confirmTotpEnrolment(): Promise<Session> { return this.demoSession()!; }
   async verifyTotp(): Promise<Session> { return this.demoSession()!; }
   demoSession(): Session { return { email: "uzair@pawcare.example", name: "Uzair (demo)", role: "owner", demo: true, totpVerified: true }; }
 
