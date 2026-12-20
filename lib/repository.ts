@@ -9,6 +9,9 @@ import type {
   Analytics, AuditEntry, Content, DateRange, Messaging, Operations, Overview,
   PetSensitive, Privacy, ReferenceItem, Session, SettingsData, Subscriptions,
   Support, Trust, UserDetail, AdminUserRow, UsersStats, OfferConfig, Announcement,
+  AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
+  ModerationConfig, RefundRequestStatus, SessionRevokeOutcome, RefundsData, SafetyOutcome, SafetyQueue,
+  SafetySeverity, SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput,
 } from "./types";
 import { DemoRepository } from "./demo/repository";
 import { SupabaseRepository } from "./supabase/repository";
@@ -35,7 +38,32 @@ export interface AdminRepository {
   grantPremium(userId: string, duration: string, reason: string): Promise<void>;
   extendTrial(userId: string, days: number, reason: string): Promise<void>;
   revokeBreakGlass(grantId: string): Promise<void>;
-  setAccountStatus(userId: string, status: "active"|"suspended", reason: string): Promise<void>;
+  // --- Moderation (0007-0010). The old three-argument
+  // admin_set_account_status is dropped in 0007, so this is the only door.
+  moderationConfig(): Promise<ModerationConfig>;
+  /** Five states, always a reason code and a note. When the database says
+   *  requires_session_revoke, the implementation calls the session-revocation
+   *  Edge Function and reports exactly what happened to the devices. */
+  setAccountStatus(input: SetAccountStatusInput): Promise<AccountStatusResult>;
+  /** Retry is safe: revoking twice revokes zero. */
+  revokeSessions(userId: string): Promise<SessionRevokeOutcome>;
+  safetyQueue(): Promise<SafetyQueue>;
+  /** Moving a case. It can't close one — closing needs an outcome. */
+  updateSafetyCase(id: string, patch: { status?: SafetyStatus; severity?: SafetySeverity;
+    assigneeAdminId?: string | null; clearAssignee?: boolean }): Promise<void>;
+  resolveSafetyCase(id: string, outcome: SafetyOutcome, note: string): Promise<void>;
+  appeals(): Promise<Appeal[]>;
+  decideAppeal(input: DecideAppealInput): Promise<SessionRevokeOutcome>;
+  deletionImpact(userId: string): Promise<DeletionImpact>;
+  /** Scheduled, never instant. SQL checks the typed email again. */
+  scheduleDeletion(input: ScheduleDeletionInput): Promise<DeletionRequest>;
+  deletionRequests(): Promise<DeletionRequest[]>;
+  cancelDeletion(id: string, reason: string): Promise<boolean>;
+  /** Ledger, direct requests, reconciliation, notices, summary. Read-only
+   *  for money: there's no refund call here because the stores own refunds. */
+  refunds(range: DateRange): Promise<RefundsData>;
+  updateRefundRequest(id: string, status: RefundRequestStatus,
+    actionTaken?: string, refundEventId?: string | null): Promise<void>;
   accountAction(userId: string, action: "force_sign_out"|"resend_otp"|"comp_premium", reason: string): Promise<void>;
   addSupportNote(userId: string, body: string): Promise<void>;
 
@@ -46,7 +74,6 @@ export interface AdminRepository {
   saveOfferConfig(cfg: OfferConfig): Promise<void>;
   createPromo(code: string, description: string, expires: string): Promise<void>;
   setPromoActive(code: string, active: boolean): Promise<void>;
-  updateRefund(id: string, status: "approved"|"declined"): Promise<void>;
   checkPriceSync(): Promise<string>;
 
   content(): Promise<Content>;
@@ -74,7 +101,6 @@ export interface AdminRepository {
   trust(range: DateRange): Promise<Trust>;
   setBlock(id: string, active: boolean, reason: string): Promise<void>;
   saveRateLimits(rules: Trust["rules"]): Promise<void>;
-  resolveAbuse(id: string): Promise<void>;
 
   operations(range: DateRange): Promise<Operations>;
   scheduleRestoreTest(date: string): Promise<void>;

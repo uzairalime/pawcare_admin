@@ -7,6 +7,7 @@
 import { Fragment, useState } from "react";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { repo } from "@/lib/repository";
+import { MODERATION_CONFIG_FIELDS } from "@/lib/moderation";
 import type { ConfigVersion, Content, FeatureFlag } from "@/lib/types";
 import {
   Card, Empty, Grid, Loading, Modal, Notice, Page, Pill, Table, Tabs, Toggle, fmtDate, toast, toneFor,
@@ -37,7 +38,8 @@ const FIELDS: Record<string, { label: string; help?: string; kind?: "email" | "u
 };
 
 const fieldLabel = (key: string) =>
-  FIELDS[key]?.label ?? key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
+  FIELDS[key]?.label ?? MODERATION_CONFIG_FIELDS.find((f) => f.flat === key)?.label
+  ?? key.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase());
 
 function orderedKeys(values: Record<string, string>): string[] {
   const known = Object.keys(FIELDS).filter((k) => k in values);
@@ -191,7 +193,7 @@ function ConfigTab({ data }: { data: Content }) {
     try {
       if (kind === "publish") await repo().publishConfig(version);
       else await repo().rollbackConfig(version);
-      invalidate("content");
+      invalidate("content"); invalidate("moderation-config");
       setConfirm(null);
       toast(kind === "publish" ? "Published" : "Rolled back", `Version ${version} is live on next launch.`);
       setNotice(kind === "publish"
@@ -321,6 +323,49 @@ function ConfigEditor({ published }: { published: ConfigVersion }) {
 
   const keys = orderedKeys(published.values);
   const changed = keys.filter((k) => (values[k] ?? "") !== (published.values[k] ?? ""));
+  const moderationKeys = MODERATION_CONFIG_FIELDS.map((f) => f.flat).filter((k) => k in published.values);
+  const mainKeys = keys.filter((k) => !moderationKeys.includes(k));
+
+  const renderField = (key: string) => {
+    const field = FIELDS[key];
+    const mod = MODERATION_CONFIG_FIELDS.find((f) => f.flat === key);
+    const isChanged = changed.includes(key);
+    return (
+      <div className="field" key={key}>
+        <label htmlFor={`cfg-${key}`}>
+          {fieldLabel(key)} {isChanged && <Pill tone="orange">Changed</Pill>}
+        </label>
+        {mod?.choices ? (
+          <select id={`cfg-${key}`} value={values[key] ?? mod.choices[0][0]}
+            onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}>
+            {mod.choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        ) : field?.kind === "boolean" ? (
+          <select
+            id={`cfg-${key}`}
+            value={values[key] ?? "true"}
+            onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
+          >
+            <option value="true">true — the promise stands</option>
+            <option value="false">false — the database will refuse this</option>
+          </select>
+        ) : (
+          <input
+            id={`cfg-${key}`}
+            type={mod ? "number" : field?.kind === "email" ? "email" : field?.kind === "url" ? "url" : "text"}
+            min={mod ? (mod.allowZero ? 0 : 1) : undefined} max={mod ? 3660 : undefined}
+            inputMode={mod || field?.kind === "number" ? "numeric" : undefined}
+            value={values[key] ?? ""}
+            onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
+          />
+        )}
+        <div className="muted small" style={{ marginTop: 4 }}>
+          <code>{mod ? `moderation.${mod.key}` : key}</code>{(mod?.help ?? field?.help) ? ` · ${mod?.help ?? field?.help}` : ""}
+          {isChanged && <> · live now: “{published.values[key]}”</>}
+        </div>
+      </div>
+    );
+  };
 
   async function save() {
     setBusy(true); setError(""); setNotice("");
@@ -349,41 +394,18 @@ function ConfigEditor({ published }: { published: ConfigVersion }) {
       {notice && <Notice tone="teal">{notice}</Notice>}
       <div style={{ display: "flex", gap: 22, alignItems: "flex-start", flexWrap: "wrap" }}><div style={{ flex: 1, minWidth: 300 }}>
 
-      <Grid cols={2}>
-        {keys.map((key) => {
-          const field = FIELDS[key];
-          const isChanged = changed.includes(key);
-          return (
-            <div className="field" key={key}>
-              <label htmlFor={`cfg-${key}`}>
-                {fieldLabel(key)} {isChanged && <Pill tone="orange">Changed</Pill>}
-              </label>
-              {field?.kind === "boolean" ? (
-                <select
-                  id={`cfg-${key}`}
-                  value={values[key] ?? "true"}
-                  onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-                >
-                  <option value="true">true — the promise stands</option>
-                  <option value="false">false — the database will refuse this</option>
-                </select>
-              ) : (
-                <input
-                  id={`cfg-${key}`}
-                  type={field?.kind === "email" ? "email" : field?.kind === "url" ? "url" : "text"}
-                  inputMode={field?.kind === "number" ? "numeric" : undefined}
-                  value={values[key] ?? ""}
-                  onChange={(e) => setValues((v) => ({ ...v, [key]: e.target.value }))}
-                />
-              )}
-              <div className="muted small" style={{ marginTop: 4 }}>
-                <code>{key}</code>{field?.help ? ` · ${field.help}` : ""}
-                {isChanged && <> · live now: “{published.values[key]}”</>}
-              </div>
-            </div>
-          );
-        })}
-      </Grid>
+      <Grid cols={2}>{mainKeys.map(renderField)}</Grid>
+
+      <h3>Moderation &amp; refunds</h3>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Every judgement call in the rule set lives here, so flipping one is a draft and a
+        publish rather than a release. The database reads the object through
+        <code> moderation_config()</code> and falls back to the contract defaults for anything
+        missing, and it validates these on save — a finder mode that isn&apos;t label or hold
+        won&apos;t go through. Two of them aren&apos;t preferences at all: the cooling-off window
+        and the refund deadline are statutory.
+      </p>
+      <Grid cols={2}>{moderationKeys.map(renderField)}</Grid>
 
       {changed.length > 0 ? (
         <div style={{ marginBottom: 14 }}>

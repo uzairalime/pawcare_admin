@@ -2,6 +2,7 @@
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Card, Empty, Loading, Notice, Page, Pill, Table, Tabs, downloadCsv, fmtDate, toast, toneFor } from "@/components/ui";
+import { StatusPill } from "@/components/moderation";
 import { qk, useQuery } from "@/lib/cache";
 import { repo } from "@/lib/repository";
 import type { AdminUserRow } from "@/lib/types";
@@ -89,7 +90,10 @@ export default function UsersPage() {
         <select value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Status">
           <option value="">Any status</option>
           <option value="active">Active</option>
+          <option value="secured">Secured</option>
+          <option value="restricted">Restricted</option>
           <option value="suspended">Suspended</option>
+          <option value="terminated">Terminated</option>
         </select>
         {(q || country || plan || status) && (
           <button className="btn small" onClick={() => { setQ(""); setCountry(""); setPlan(""); setStatus(""); }}>
@@ -120,7 +124,7 @@ export default function UsersPage() {
                   <td>{countryLabel(u.country)}</td>
                   <td>{u.pets}</td>
                   <td><Pill tone={toneFor(u.plan)}>{u.plan}</Pill></td>
-                  <td><Pill tone={toneFor(u.status)}>{u.status}</Pill></td>
+                  <td><StatusPill status={u.status} scope={u.restrictionScope} until={u.statusUntil} /></td>
                   <td>{fmtDate(u.signedUp)}</td>
                   <td>{fmtDate(u.lastActive)}</td>
                   <td>{u.tags.length
@@ -178,7 +182,7 @@ export default function UsersPage() {
                       <td>{countryLabel(u.country)}</td>
                       <td>{u.devices === 0 ? <Pill tone="amber">none registered</Pill> : <b>{u.devices}</b>}</td>
                       <td><Pill tone={toneFor(u.plan)}>{u.plan}</Pill></td>
-                      <td><Pill tone={toneFor(u.status)}>{u.status}</Pill></td>
+                      <td><StatusPill status={u.status} scope={u.restrictionScope} until={u.statusUntil} /></td>
                       <td>{fmtDate(u.lastActive)}</td>
                     </tr>
                   ))}

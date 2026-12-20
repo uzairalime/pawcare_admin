@@ -13,7 +13,10 @@
 // directions, so screens never have to know.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { AdminRepository } from "../repository";
-import type { Announcement, DateRange, OfferConfig, PetSensitive, QrAlert, ReferenceItem, Session, Trust } from "../types";
+import { MODERATION_CONFIG_FIELDS, MODERATION_DEFAULTS, MODERATION_FLAT_DEFAULTS, moderationFromJson } from "../moderation";
+import type { Announcement, DateRange, OfferConfig, PetSensitive, QrAlert, ReferenceItem, Session, Trust, AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
+  ModerationConfig, RefundRequestStatus, RefundsData, SafetyOutcome, SafetyQueue, SafetySeverity,
+  SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput, SessionRevokeOutcome } from "../types";
 
 type Row = Record<string, unknown>;
 const s = (v: unknown, d = "") => (v == null ? d : String(v));
@@ -34,6 +37,9 @@ const CONFIG_KEYS: Record<string, [string, string]> = {
   reminders_free: ["paywall", "reminders_free"], records_never_locked: ["paywall", "records_never_locked"],
   planned_prices_note: ["paywall", "planned_prices_note"],
   min_app_version: ["app", "min_supported_version"],
+  // The moderation object, edited in the same draft-and-publish flow. 0007's
+  // admin_save_config_draft merges and validates it, so a draft can't drop it.
+  ...Object.fromEntries(MODERATION_CONFIG_FIELDS.map((f) => [f.flat, ["moderation", f.key]])),
 };
 
 export class SupabaseRepository implements AdminRepository {
@@ -44,7 +50,8 @@ export class SupabaseRepository implements AdminRepository {
   }
   private async rpc<T = Row>(name: string, args: Row = {}): Promise<T> {
     const { data, error } = await this.db.rpc(name, args);
-    if (error) throw new Error(`${name}: ${error.message}`);
+    // PC010-PC015 carry a hint written to be shown as-is, so show it.
+    if (error) throw new Error(error.hint ? `${error.hint} (${name}: ${error.message})` : `${name}: ${error.message}`);
     return data as T;
   }
   private async from(table: string): Promise<Row[]> {
@@ -202,6 +209,11 @@ export class SupabaseRepository implements AdminRepository {
       status: s(r.account_status, "active") as never,
       signedUp: day(r.joined_at), lastActive: r.last_device_seen_at ? day(r.last_device_seen_at) : day(r.joined_at),
       devices: n(r.devices), householdSize: size(s(r.user_id)), tags: (r.tags as string[]) ?? [],
+      statusReasonCode: (r.status_reason_code as string) ?? null,
+      statusChangedAt: (r.status_changed_at as string) ?? null,
+      statusUntil: (r.status_until as string) ?? null,
+      restrictionScope: (r.restriction_scope as never) ?? null,
+      statusNote: (r.status_note as string) ?? null,
     })).filter((u) => (!f.q || `${u.name} ${u.email} ${u.id}`.toLowerCase().includes(f.q.toLowerCase()))
       && (!f.country || u.country === f.country) && (!f.plan || u.plan === f.plan) && (!f.status || u.status === f.status));
   }
@@ -292,7 +304,285 @@ export class SupabaseRepository implements AdminRepository {
     };
   }
   async revokeBreakGlass(grantId: string) { await this.rpc("admin_revoke_break_glass", { p_grant_id: grantId }); }
-  async setAccountStatus(userId: string, status: string, reason: string) { await this.rpc("admin_set_account_status", { p_user_id: userId, p_status: status, p_reason: reason }); }
+  // --- Moderation & refunds (0007-0010) -------------------------------------
+  // Built against the documented surface while nothing's applied live. Two
+  // one seam is marked below rather than papered over: the state and
+  // deletion RPCs have no user-facing-facts parameter yet, so the email
+  // adapter's honest generic floor is what a person gets today. Session
+  // revocation is real — admin-revoke-sessions landed during this build.
+  async moderationConfig(): Promise<ModerationConfig> {
+    try { return moderationFromJson(obj(await this.rpc("moderation_config"))); }
+    catch { return { ...MODERATION_DEFAULTS }; } // 0007 not applied yet; fromDatabase stays false
+  }
+
+  /**
+   * admin-revoke-sessions, which landed while this was being built. The
+   * panel calls it after secured, suspended and terminated alike — the
+   * RPC's requires_session_revoke flag is only true for secured, where
+   * revocation is the whole point, but the other two want devices signed
+   * out too and the function accepts all three. It checks trust.manage
+   * under the caller's own JWT, so aal2 and the role are decided by SQL.
+   * A failure doesn't undo the state change, and the result says so.
+   */
+  async revokeSessions(userId: string): Promise<SessionRevokeOutcome> {
+    const fn = process.env.NEXT_PUBLIC_SESSION_REVOKE_FUNCTION || "admin-revoke-sessions";
+    const { data, error } = await this.db.functions.invoke(fn, { body: { user_id: userId } });
+    const r = obj(data);
+    if (!error && r.ok !== false) {
+      const count = r.sessions_revoked == null ? null : Number(r.sessions_revoked);
+      return { state: "done", detail:
+        `${count == null ? "Sessions revoked" : count === 0 ? "No live sessions to revoke" : `${count} session${count === 1 ? "" : "s"} revoked`} on every device. ${s(r.access_tokens, "Refresh is dead; an access token issued earlier can still read until it expires, and writes stopped when the state changed.")}` };
+    }
+    // FunctionsHttpError carries the function's own JSON in its context.
+    let msg = s(r.error) || error?.message || "the function didn't confirm the revocation";
+    const ctx = (error as { context?: Response } | null)?.context;
+    if (ctx) { try { msg = s(obj(await ctx.clone().json()).error) || msg; } catch { /* keep the transport message */ } }
+    if (/404|not found|failed to (send|fetch)|network|FunctionsFetchError/i.test(msg) && !/user not found/i.test(msg))
+      return { state: "not_deployed", detail: `The state change landed and writes already stopped, but the ${fn} Edge Function isn't reachable yet, so devices weren't signed out from here. Deploy it, then use the retry — revoking twice revokes zero.` };
+    return { state: "failed", detail: `The state change landed and writes already stopped, but signing devices out failed: ${msg} Treat the sessions as still live, and retry when it's fixed.` };
+  }
+
+  async setAccountStatus(x: SetAccountStatusInput): Promise<AccountStatusResult> {
+    // The facts travel as their own parameter (0012) and SQL merges them
+    // into the queue_email payload, where the template adapter prefers them
+    // over the generic floor for the reason code. They never touch p_note:
+    // that column is internal, and an email shouldn't be able to reach it.
+    const r = obj(await this.rpc("admin_set_account_status", {
+      p_user_id: x.userId, p_status: x.status, p_reason_code: x.reasonCode, p_note: x.note,
+      p_restriction_scope: x.restrictionScope ?? null, p_until: x.until ?? null,
+      p_duration_days: x.durationDays ?? null, p_open_ended: Boolean(x.openEnded),
+      p_user_facing_facts: x.userFacingFacts?.trim() || null,
+    }));
+    const needs = Boolean(r.requires_session_revoke)
+      || ["secured", "suspended", "terminated"].includes(s(r.account_status, x.status));
+    return {
+      status: s(r.account_status, x.status) as never,
+      restrictionScope: (r.restriction_scope as never) ?? null,
+      statusUntil: (r.status_until as string) ?? null,
+      auditId: (r.audit_id as string) ?? null, emailQueued: Boolean(r.email_outbox_id),
+      requiresSessionRevoke: needs,
+      sessionRevoke: needs ? await this.revokeSessions(x.userId)
+        : { state: "not_needed", detail: "This state doesn't revoke sessions." },
+      // SQL says whether the facts rode on the mail it queued, so the panel
+      // reports that rather than assuming a successful call means they did.
+      factsDelivered: Boolean(r.user_facing_facts_included) && Boolean(r.email_outbox_id),
+    };
+  }
+
+  async safetyQueue(): Promise<SafetyQueue> {
+    const [rows, admins] = await Promise.all([
+      this.from("admin_safety_queue"),
+      // admin_users is settings information: an admin without admins.manage
+      // or audit.read sees only their own row, which still allows "assign to me".
+      this.from("admin_users").catch(() => []),
+    ]);
+    const me = await this.db.auth.getUser().then((r) => r.data.user?.id ?? null).catch(() => null);
+    return {
+      meId: me,
+      admins: admins.filter((a) => a.is_active !== false).map((a) => ({
+        id: s(a.user_id), name: s(a.display_name) || s(a.email), email: s(a.email) })),
+      cases: rows.sort((a, b) => s(b.created_at).localeCompare(s(a.created_at))).map((c) => ({
+        id: s(c.id), caseType: s(c.case_type) as never, severity: s(c.severity) as never,
+        status: s(c.status) as never, source: s(c.source), targetType: s(c.target_type),
+        targetId: (c.target_id as string) ?? null, petId: (c.pet_id as string) ?? null,
+        petName: (c.pet_name as string) ?? null, petSpecies: (c.pet_species as string) ?? null,
+        subjectUserId: (c.subject_user_id as string) ?? null,
+        subjectEmail: (c.subject_email as string) ?? null, subjectName: (c.subject_name as string) ?? null,
+        subjectStatus: (c.subject_status as never) ?? null,
+        reporterUserId: (c.reporter_user_id as string) ?? null,
+        reporterEmail: (c.reporter_email as string) ?? null,
+        subjectHash: c.subject_hash ? s(c.subject_hash).slice(0, 16) : null,
+        detail: s(c.detail), evidence: obj(c.evidence),
+        outcome: (c.outcome as never) ?? null, outcomeNote: (c.outcome_note as string) ?? null,
+        assigneeAdminId: (c.assignee_admin_id as string) ?? null,
+        createdAt: s(c.created_at), updatedAt: s(c.updated_at),
+        acknowledgedAt: (c.acknowledged_at as string) ?? null,
+        resolvedAt: (c.resolved_at as string) ?? null,
+        canDeleteSubject: Boolean(c.can_delete_subject), isAnomaly: Boolean(c.is_anomaly),
+      })),
+    };
+  }
+  async updateSafetyCase(id: string, patch: { status?: SafetyStatus; severity?: SafetySeverity;
+    assigneeAdminId?: string | null; clearAssignee?: boolean }) {
+    await this.rpc("admin_update_safety_case", { p_case_id: id, p_status: patch.status ?? null,
+      p_severity: patch.severity ?? null, p_assignee_admin_id: patch.assigneeAdminId ?? null,
+      p_clear_assignee: Boolean(patch.clearAssignee) });
+  }
+  async resolveSafetyCase(id: string, outcome: SafetyOutcome, note: string) {
+    await this.rpc("admin_resolve_safety_case", { p_case_id: id, p_outcome: outcome, p_outcome_note: note });
+  }
+
+  async appeals(): Promise<Appeal[]> {
+    const rows = await this.from("admin_appeals");
+    return rows.sort((a, b) => s(a.decision_due_at).localeCompare(s(b.decision_due_at))).map((a) => ({
+      id: s(a.id), userId: s(a.user_id), userEmail: s(a.user_email), displayName: s(a.display_name),
+      currentStatus: s(a.current_status) as never, currentScope: (a.current_scope as never) ?? null,
+      currentUntil: (a.current_until as string) ?? null, snapshot: obj(a.status_snapshot),
+      message: s(a.message), submittedAt: s(a.submitted_at), decisionDueAt: s(a.decision_due_at),
+      isOverdue: Boolean(a.is_overdue), decidedAt: (a.decided_at as string) ?? null,
+      decidedBy: (a.decided_by as string) ?? null, outcome: (a.outcome as never) ?? null,
+      decisionReasons: (a.decision_reasons as string) ?? null, status: s(a.status) as never,
+    }));
+  }
+  async decideAppeal(x: DecideAppealInput): Promise<SessionRevokeOutcome> {
+    await this.rpc("admin_decide_appeal", { p_appeal_id: x.appealId, p_outcome: x.outcome,
+      p_reasons: x.reasons, p_new_status: x.newStatus ?? null,
+      p_restriction_scope: x.restrictionScope ?? null, p_until: x.until ?? null });
+    // A reduction that lands on suspended deserves the same sign-out as any
+    // other suspension. Upheld leaves the devices as the original change left them.
+    return x.outcome === "reduced" && x.newStatus === "suspended"
+      ? this.revokeSessions(x.userId)
+      : { state: "not_needed", detail: "This decision doesn't call for signing devices out." };
+  }
+
+  private impact(x: unknown): DeletionImpact | null {
+    const r = obj(x); if (!r.user) return null;
+    const u = obj(r.user); const sub = r.subscription ? obj(r.subscription) : null;
+    const arr = (v: unknown): Row[] => (Array.isArray(v) ? v as Row[] : []);
+    return {
+      user: { id: s(u.id), email: s(u.email), displayName: s(u.display_name),
+        accountStatus: s(u.account_status) as never, createdAt: s(u.created_at) },
+      pets: arr(r.pets).map((p) => ({ petId: s(p.pet_id), name: s(p.name), species: s(p.species),
+        status: s(p.status),
+        householdMembers: arr(p.household_members).map((m) => ({ userId: s(m.user_id), role: s(m.role),
+          displayName: s(m.display_name), email: s(m.email), accountStatus: s(m.account_status) })),
+        transferCandidates: (Array.isArray(p.transfer_candidates) ? p.transfer_candidates : []).map(String),
+        records: { vaccines: n(obj(p.records).vaccines), medications: n(obj(p.records).medications),
+          doses: n(obj(p.records).doses), documents: n(obj(p.records).documents),
+          photos: n(obj(p.records).photos), vetVisits: n(obj(p.records).vet_visits) },
+        qrEnabled: Boolean(p.qr_enabled), activeSitterLinks: n(p.active_sitter_links) })),
+      sharedPets: arr(r.shared_pets).map((p) => ({ petId: s(p.pet_id), name: s(p.name),
+        role: s(p.role), ownerId: s(p.owner_id) })),
+      subscription: sub ? { store: s(sub.store), productId: s(sub.product_id), status: s(sub.status),
+        currentPeriodEnd: (sub.current_period_end as string) ?? null,
+        willRenew: Boolean(sub.will_renew), isLifetime: Boolean(sub.is_lifetime),
+        storeKeepsBilling: Boolean(sub.store_keeps_billing) } : null,
+      activeLinks: { qr: n(obj(r.active_links).qr), sitter: n(obj(r.active_links).sitter) },
+      openCases: n(r.open_cases), openAppeals: n(r.open_appeals),
+      ownerDeleteDispute: s(r.owner_delete_dispute),
+    };
+  }
+  async deletionImpact(userId: string): Promise<DeletionImpact> {
+    const impact = this.impact(await this.rpc("admin_deletion_impact", { p_user_id: userId }));
+    if (!impact) throw new Error("The impact preview came back empty — don't schedule anything on the back of it.");
+    return impact;
+  }
+  private deletion(r: Row): DeletionRequest {
+    return { id: s(r.id), subjectUserId: s(r.subject_user_id),
+      userEmail: (r.user_email as string) ?? (r.contact_email as string) ?? null,
+      displayName: (r.display_name as string) ?? null,
+      accountStatus: (r.account_status as never) ?? null,
+      requestedBy: s(r.requested_by) as never, reasonCode: s(r.reason_code),
+      note: (r.note as string) ?? null, safetyCaseId: (r.safety_case_id as string) ?? null,
+      requestedAt: s(r.requested_at), scheduledFor: s(r.scheduled_for),
+      hardDeleteBy: (r.hard_delete_by as string) ?? null, exportUntil: s(r.export_until),
+      status: s(r.status) as never,
+      transferChoices: Object.fromEntries(Object.entries(obj(r.transfer_choices)).map(([k, v]) => [k, s(v)])),
+      claimedAt: (r.claimed_at as string) ?? null, attempts: n(r.attempts),
+      lastError: (r.last_error as string) ?? null, completedAt: (r.completed_at as string) ?? null,
+      cancelledAt: (r.cancelled_at as string) ?? null, impact: this.impact(r.impact_snapshot),
+      offers: (Array.isArray(r.offers) ? r.offers as Row[] : []).map((o) => ({ id: s(o.id),
+        petId: s(o.pet_id), petName: (o.pet_name as string) ?? null, toUserId: s(o.to_user_id),
+        toEmail: (o.to_email as string) ?? null, status: s(o.status) as never,
+        expiresAt: s(o.expires_at), executedAt: (o.executed_at as string) ?? null })) };
+  }
+  async scheduleDeletion(x: ScheduleDeletionInput): Promise<DeletionRequest> {
+    // The facts go to the subject's deletion notice alone. SQL keeps them
+    // off the transfer offers and household notices queued in the same
+    // transaction, because why we're deleting someone's account isn't
+    // their family's to read.
+    const r = await this.rpc<Row>("admin_schedule_deletion", { p_user_id: x.userId,
+      p_reason_code: x.reasonCode, p_note: x.note, p_typed_confirmation: x.typedConfirmation,
+      p_safety_case_id: x.safetyCaseId ?? null, p_transfer_choices: x.transferChoices,
+      p_user_facing_facts: x.userFacingFacts?.trim() || null });
+    // The RPC returns the row; the view adds the offers and the person's name.
+    const full = (await this.deletionRequests().catch(() => [])).find((d) => d.id === s(obj(r).id));
+    // Scheduling disables the account, so the devices go too.
+    // The RPC queues the subject's notice in the same transaction, so a
+    // returned request means the facts went with it.
+    return { ...(full ?? this.deletion(obj(r))), factsDelivered: Boolean(x.userFacingFacts?.trim()),
+      sessionRevoke: await this.revokeSessions(x.userId) };
+  }
+  async deletionRequests(): Promise<DeletionRequest[]> {
+    const rows = await this.from("admin_deletion_requests");
+    return rows.sort((a, b) => s(a.scheduled_for).localeCompare(s(b.scheduled_for)))
+      .map((r) => this.deletion(r));
+  }
+  async cancelDeletion(id: string, reason: string): Promise<boolean> {
+    return Boolean(await this.rpc("admin_cancel_deletion", { p_request_id: id, p_reason: reason }));
+  }
+
+  async refunds(range: DateRange): Promise<RefundsData> {
+    const [events, requests, flags, notices, summary] = await Promise.all([
+      this.from("admin_refund_events"), this.from("admin_refund_requests"),
+      this.from("admin_refund_reconciliation"), this.from("admin_notice_log"),
+      this.rpc<Row>("admin_refund_summary", this.range(range)),
+    ]);
+    const num = (v: unknown) => (v == null ? null : Number(v));
+    const counts = (v: unknown) => Object.fromEntries(
+      Object.entries(obj(v)).map(([k, x]) => [k, n(x)]));
+    return {
+      events: events.filter((e) => inRange(e.refunded_at, range))
+        .sort((a, b) => s(b.refunded_at).localeCompare(s(a.refunded_at))).map((e) => ({
+          id: s(e.id), userId: (e.user_id as string) ?? null,
+          ownerName: (e.owner_name as string) ?? null, ownerEmail: (e.owner_email as string) ?? null,
+          countryCode: (e.country_code as string) ?? null, store: s(e.store),
+          productId: (e.product_id as string) ?? null, isLifetime: Boolean(e.is_lifetime),
+          subscriptionStatus: (e.status as string) ?? null, refundedAt: s(e.refunded_at),
+          amount: num(e.price_amount), currency: (e.price_currency as string) ?? null,
+          environment: (e.environment as string) ?? null,
+          originalTransactionId: (e.original_transaction_id as string) ?? null,
+          webhookEventType: (e.webhook_event_type as string) ?? null,
+          eventKind: s(e.event_kind, "refund") as never, initiatedBy: s(e.initiated_by, "unknown"),
+          isLatestPeriod: e.is_latest_period == null ? null : Boolean(e.is_latest_period),
+          entitlementState: s(e.entitlement_state, "unknown"), isChargeback: Boolean(e.is_chargeback) })),
+      // The queue is current state, not a range report: an overdue withdrawal
+      // from last month doesn't stop mattering because the bar says 7 days.
+      requests: requests.sort((a, b) => s(a.refund_due_by ?? a.received_at)
+        .localeCompare(s(b.refund_due_by ?? b.received_at))).map((r) => ({
+          id: s(r.id), userId: s(r.user_id), userEmail: (r.user_email as string) ?? null,
+          displayName: (r.display_name as string) ?? null,
+          countryCode: (r.country_code as string) ?? null,
+          accountStatus: (r.account_status as never) ?? null, store: (r.store as string) ?? null,
+          plan: (r.plan as string) ?? null, kind: s(r.kind), message: s(r.message),
+          purchaseAt: (r.purchase_at as string) ?? null, receivedAt: s(r.received_at),
+          statutoryWindowEnds: (r.statutory_window_ends as string) ?? null,
+          refundDueBy: (r.refund_due_by as string) ?? null, isOverdue: Boolean(r.is_overdue),
+          withinStatutoryWindow: Boolean(r.within_statutory_window),
+          status: s(r.status) as never, actionTaken: (r.action_taken as string) ?? null,
+          subscriptionId: (r.subscription_id as string) ?? null,
+          refundEventId: (r.refund_event_id as string) ?? null,
+          handledBy: (r.handled_by as string) ?? null, updatedAt: s(r.updated_at),
+          closedAt: (r.closed_at as string) ?? null })),
+      reconciliation: flags.map((f) => ({ flag: s(f.flag), severity: s(f.severity),
+        userId: (f.user_id as string) ?? null, userEmail: (f.user_email as string) ?? null,
+        subscriptionId: (f.subscription_id as string) ?? null,
+        refundEventId: (f.refund_event_id as string) ?? null,
+        refundRequestId: (f.refund_request_id as string) ?? null,
+        store: (f.store as string) ?? null, amount: num(f.amount),
+        currency: (f.currency as string) ?? null, eventAt: (f.event_at as string) ?? null,
+        detail: obj(f.detail) })),
+      notices: notices.sort((a, b) => s(b.at).localeCompare(s(a.at))).map((x) => ({
+        id: s(x.id), userId: (x.user_id as string) ?? null,
+        userEmail: (x.user_email as string) ?? null, templateKey: s(x.template_key),
+        status: s(x.status), provider: (x.provider as string) ?? null,
+        providerMessageId: (x.provider_message_id as string) ?? null,
+        error: (x.error as string) ?? null, at: s(x.at) })),
+      summary: {
+        byCurrency: (Array.isArray(summary.by_currency) ? summary.by_currency as Row[] : [])
+          .map((x) => ({ currency: (x.currency as string) ?? null, store: s(x.store),
+            eventKind: s(x.event_kind), events: n(x.events), amount: num(x.amount) })),
+        requests: counts(summary.requests), requestsByKind: counts(summary.requests_by_kind),
+        overdueRequests: n(summary.overdue_requests),
+        goodwillRefundDays: n(summary.goodwill_refund_days) || MODERATION_DEFAULTS.goodwillRefundDays,
+      },
+    };
+  }
+  async updateRefundRequest(id: string, status: RefundRequestStatus,
+    actionTaken?: string, refundEventId?: string | null) {
+    await this.rpc("admin_update_refund_request", { p_request_id: id, p_status: status,
+      p_action_taken: actionTaken?.trim() || null, p_refund_event_id: refundEventId ?? null });
+  }
   async accountAction(userId: string, action: string, reason: string) {
     if (action === "comp_premium") { await this.rpc("admin_grant_entitlement", { p_user_id: userId, p_source: "comp", p_reason: reason, p_days: 90 }); return; }
     // Force sign-out and code resend are Auth API calls that need the service
@@ -300,7 +590,7 @@ export class SupabaseRepository implements AdminRepository {
     // schema's admin_log_account_action only records that one happened, so
     // calling it here would file an audit row for something nobody did.
     void userId; void reason;
-    throw new Error("Force sign-out and code resend need the admin Edge Function (service role), which isn't deployed yet. Nothing was logged, because nothing happened. Suspending the account does work today.");
+    throw new Error("Force sign-out and code resend need the admin Edge Function (service role), which isn't deployed yet. Nothing was logged, because nothing happened. Changing the account state does work today, and securing it revokes sessions when that function lands.");
   }
   async addSupportNote(userId: string, body: string) {
     const { error } = await this.db.from("support_notes").insert({ user_id: userId, body, author_admin_id: await this.me() });
@@ -326,11 +616,11 @@ export class SupabaseRepository implements AdminRepository {
     return obj(rows.find((r) => s(r.status) === "published")?.config);
   }
   async subscriptions(range: DateRange) {
-    const [stats, products, subs, grants, hooks, refunds, config] = await Promise.all([
+    const [stats, products, subs, grants, hooks, config] = await Promise.all([
       this.rpc<Row>("admin_subscription_stats", this.range(range)).catch(() => ({}) as Row),
       this.from("store_products").catch(() => []), this.from("admin_subscribers").catch(() => []),
       this.from("entitlement_grants").catch(() => []), this.from("webhook_events").catch(() => []),
-      this.from("admin_refund_events").catch(() => []), this.publishedConfig(),
+      this.publishedConfig(),
     ]);
     const pay = obj(config.paywall);
     const store = (x: unknown) => (s(x) === "app_store" ? "apple" : "google") as never;
@@ -365,12 +655,6 @@ export class SupabaseRepository implements AdminRepository {
         paywallHeadline: s(pay.headline, "PawCare Premium, for the whole household"),
         paywallSub: s(pay.sub_copy, "Reminders stay free. Your records are never locked."),
         showLifetime: pay.show_lifetime !== false, annualBestValue: pay.annual_best_value !== false },
-      // Refunds that landed, read-only. Apple and Google decide requests, so
-      // nothing here is "pending" and the approve buttons never render.
-      refunds: refunds.map((r) => ({ id: s(r.id), user: s(r.owner_name) || s(r.owner_email), userId: s(r.user_id),
-        plan: s(r.product_id), amount: r.price_amount == null ? "—" : `${s(r.price_currency)} ${n(r.price_amount).toFixed(2)}`,
-        store: s(r.store), reason: s(r.webhook_event_type, "Refunded by the store; synced through RevenueCat"),
-        at: day(r.refunded_at), status: "approved" as const })),
     };
   }
   async setProductOffered(id: string, offered: boolean) {
@@ -391,9 +675,6 @@ export class SupabaseRepository implements AdminRepository {
     throw new Error("Promo codes don't exist yet, on purpose: nothing in the app can redeem one. Decide what they're for first (docs/admin-backend-gaps.md). Comp Premium from the user screen works today.");
   }
   async setPromoActive(): Promise<void> { throw new Error("Promo codes don't exist yet — see docs/admin-backend-gaps.md."); }
-  async updateRefund(_id: string, _status: "approved"|"declined"): Promise<void> {
-    throw new Error("Apple and Google decide refunds, not this panel. The list shows refunds that already landed; records are never deleted either way.");
-  }
   async checkPriceSync() {
     return process.env.NEXT_PUBLIC_REVENUECAT_PROJECT_ID
       ? "RevenueCat is configured; store_products holds the last synced prices shown here."
@@ -419,7 +700,10 @@ export class SupabaseRepository implements AdminRepository {
         createdAt: day(v.created_at), createdBy: s(v.created_by).slice(0, 8) || "seed", note: s(v.change_note),
         values: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([flat, [section, key]]) => {
           const value = obj(obj(v.config)[section])[key];
-          return [flat, value == null ? "" : String(value)];
+          // Versions published before 0007 have no moderation object. The
+          // database merges defaults when it reads, so the editor shows the
+          // same defaults rather than twelve blank boxes that would save as nulls.
+          return [flat, value == null ? (MODERATION_FLAT_DEFAULTS[flat] ?? "") : String(value)];
         })) })),
       helpArticles: help.map((h) => ({ id: s(h.id), title: s(h.title), locale: s(h.locale), status: s(h.status), updated: day(h.updated_at) })),
       copyKeys: [...byKey.values()],
@@ -443,7 +727,8 @@ export class SupabaseRepository implements AdminRepository {
       const before = config[section][key];
       config[section][key] = raw === "" ? null
         : typeof before === "boolean" || ["reminders_free", "records_never_locked"].includes(key) ? raw === "true"
-        : typeof before === "number" || ["free_pet_limit", "trial_days"].includes(key) ? Number(raw)
+        : typeof before === "number" || ["free_pet_limit", "trial_days"].includes(key)
+          || (section === "moderation" && !["finder_message_mode", "owner_delete_dispute"].includes(key)) ? Number(raw)
         : raw;
     }
     await this.rpc("admin_save_config_draft", { p_config: config, p_change_note: note });
@@ -642,7 +927,6 @@ export class SupabaseRepository implements AdminRepository {
       anomalies: Object.entries(obj(stats.events_by_surface)).map(([surface, count]) => ({
         at: range.end, surface, detail: `${n(count)} public-link event(s) in range; ${n(outcomes.rate_limited)} rate-limited overall. A busy tag is also what a lost dog looks like.`,
         severity: "low" as const })),
-      abuseReports: [], // nobody has decided what creates one — see gaps doc
       qrAlerts: this.qrAlerts(alerts) };
   }
   async setBlock(id: string, active: boolean, reason: string) {
@@ -662,9 +946,6 @@ export class SupabaseRepository implements AdminRepository {
     };
     await this.rpc("admin_save_rate_limits", { p_rules: rules.map((r) => ({
       surface: r.surface, limit: r.limit, window_seconds: seconds(r.window), is_enabled: r.enabled })) });
-  }
-  async resolveAbuse(): Promise<void> {
-    throw new Error("Abuse reports don't exist yet — nobody has decided what creates one, and an automatic block on a lost dog's tag would be the worst failure this product can have.");
   }
 
   // --- Operations, audit, settings ---------------------------------------------------

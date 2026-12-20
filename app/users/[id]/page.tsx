@@ -9,6 +9,8 @@ import {
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { repo } from "@/lib/repository";
 import type { PetMetadata, PetSensitive, UserDetail } from "@/lib/types";
+import { AccountStateModal, ScheduleDeletionModal, StatusPill } from "@/components/moderation";
+import { STATUS_BLURB, reasonLabel } from "@/lib/moderation";
 
 const AVATAR_COLORS = ["#F07D1A", "#8B7CF6", "#1FA8A0", "#EF7FA6", "#3FA45B", "#E8B33C", "#5B8DEF"];
 function avatarColor(name: string): string {
@@ -231,7 +233,7 @@ export default function UserDetailPage() {
   const [note, setNote] = useState("");
   const [noteBusy, setNoteBusy] = useState(false);
   const [noteErr, setNoteErr] = useState("");
-  const [modal, setModal] = useState<null | "grant" | "trial" | "suspend">(null);
+  const [modal, setModal] = useState<null | "grant" | "trial" | "state" | "delete">(null);
 
   // A different account means a clean slate — grants don’t follow you around.
   useEffect(() => { setGrants({}); setPetId(null); }, [id]);
@@ -259,7 +261,7 @@ export default function UserDetailPage() {
           <div style={{ flex: 1, minWidth: 200 }}>
             <div className="row">
               <Pill tone={toneFor(u.plan)}>{u.plan}</Pill>
-              <Pill tone={toneFor(u.status)}>{u.status}</Pill>
+              <StatusPill status={u.status} scope={u.restrictionScope} until={u.statusUntil} />
               {u.tags.map((t) => <Pill key={t} tone="lilac">{t}</Pill>)}
             </div>
             <p className="muted small" style={{ margin: "6px 0 0" }}>
@@ -268,6 +270,16 @@ export default function UserDetailPage() {
             </p>
           </div>
         </div>
+        {u.status !== "active" && <Notice tone={u.status === "secured" ? "lilac" : "amber"}>
+          <b>{STATUS_BLURB[u.status]}</b>
+          {u.statusReasonCode && <> Reason: {reasonLabel(u.statusReasonCode)}.</>}
+          {u.statusChangedAt && <> Since {fmtDate(u.statusChangedAt)}.</>}
+          {u.statusUntil ? <> It lifts itself on {fmtDate(u.statusUntil)}.</>
+            : u.status === "suspended" ? <> No end date, so it won&apos;t lift until a person lifts it.</> : null}
+          {" "}Records and export stay open, and family keep full care access to shared pets.
+          {u.statusNote && <><br /><span className="small"><b>Internal note:</b> {u.statusNote}</span></>}
+          {!u.statusNote && <><br /><span className="muted small">The internal note is trust readers only, so it isn&apos;t shown to your role.</span></>}
+        </Notice>}
         <h3>Account actions</h3>
         <p className="muted small" style={{ margin: "0 0 10px" }}>
           Every one of these needs a reason, because the database refuses reason-less admin
@@ -276,7 +288,8 @@ export default function UserDetailPage() {
         <div className="row" style={{ alignItems: "flex-start" }}>
           <button className="btn small primary" onClick={() => setModal("grant")}>Grant Premium</button>
           <button className="btn small" onClick={() => setModal("trial")}>Extend trial</button>
-          <button className={`btn small${u.status === "active" ? " danger" : ""}`} onClick={() => setModal("suspend")}>{u.status === "active" ? "Suspend" : "Reactivate"}</button>
+          <button className="btn small" onClick={() => setModal("state")}>Change account state</button>
+          <button className="btn small danger" onClick={() => setModal("delete")}>Schedule deletion…</button>
           <ReasonButton label="Force sign-out" danger title={`Sign ${u.name} out everywhere?`}
             onConfirm={async (r) => { await repo().accountAction(u.id, "force_sign_out", r); invalidate("audit"); }} />
           <ReasonButton label="Resend sign-in code" title={`Resend the one-time code to ${u.email}?`}
@@ -293,7 +306,7 @@ export default function UserDetailPage() {
             <span>Signed up</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{fmtDate(u.signedUp)}</span>
             <span>Last active</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{fmtDate(u.lastActive)}</span>
             <span>Plan</span><span><Pill tone={toneFor(u.plan)}>{u.plan}</Pill></span>
-            <span>Status</span><span><Pill tone={toneFor(u.status)}>{u.status}</Pill></span>
+            <span>Status</span><span><StatusPill status={u.status} scope={u.restrictionScope} until={u.statusUntil} /></span>
             <span>Household</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{u.householdSize > 1 ? `${u.householdSize} people` : "Solo owner"}</span>
             <span>Devices</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{u.devices}</span>
             <span>User id</span><code className="small">{u.id}</code>
@@ -445,8 +458,8 @@ export default function UserDetailPage() {
       </Card>
       {modal === "grant" && <GrantModal name={u.name} onClose={() => setModal(null)} onDone={async (d, r) => { await repo().grantPremium(u.id, d, r); refreshAccount(); invalidate("subscriptions"); toast("Premium granted", `${u.name} · ${d}. The reason is in the audit log.`); }} />}
       {modal === "trial" && <TrialModal name={u.name} onClose={() => setModal(null)} onDone={async (d, r) => { await repo().extendTrial(u.id, d, r); refreshAccount(); invalidate("subscriptions"); toast("Trial extended", `${u.name} · +${d} days.`); }} />}
-      {modal === "suspend" && <SuspendModal name={u.name} suspending={u.status === "active"} onClose={() => setModal(null)}
-        onDone={async (r) => { await repo().setAccountStatus(u.id, u.status === "active" ? "suspended" : "active", r); refreshAccount(); toast(u.status === "active" ? "Account suspended" : "Account reactivated", "Records stay exactly where they are."); }} />}
+      {modal === "state" && <AccountStateModal userId={u.id} name={u.name} current={u.status} onClose={() => setModal(null)} />}
+      {modal === "delete" && <ScheduleDeletionModal userId={u.id} name={u.name} email={u.email} onClose={() => setModal(null)} />}
     </Page>
   );
 }
@@ -483,17 +496,6 @@ function TrialModal({ name, onClose, onDone }: { name: string; onClose: () => vo
       <textarea rows={3} autoFocus value={reason} onChange={(e) => setReason(e.target.value)} /></div>
     <p className="muted small">Store trials still convert or lapse in the store — this is a PawCare grant on top, so nobody gets charged by surprise.</p>
     <ModalForm onClose={onClose} label={`Extend by ${days} days`} disabled={reason.trim().length < 4} submit={() => onDone(days, reason.trim())} />
-  </Modal>;
-}
-function SuspendModal({ name, suspending, onClose, onDone }: { name: string; suspending: boolean; onClose: () => void; onDone: (r: string) => Promise<void> }) {
-  const [reason, setReason] = useState("");
-  return <Modal title={suspending ? `Suspend ${name}?` : `Reactivate ${name}?`} onClose={onClose}>
-    <p className="small">{suspending
-      ? "They can't sign in while suspended. Nothing is deleted — pets, records and photos stay exactly where they are, and reactivating restores everything."
-      : "They can sign in again straight away, with everything as they left it."}</p>
-    <div className="field"><label>Reason (required — audited)</label>
-      <textarea rows={3} autoFocus value={reason} onChange={(e) => setReason(e.target.value)} /></div>
-    <ModalForm onClose={onClose} danger={suspending} label={suspending ? "Suspend account" : "Reactivate account"} disabled={reason.trim().length < 4} submit={() => onDone(reason.trim())} />
   </Modal>;
 }
 function BreakGlassButton({ pet, onGrant }: { pet: PetMetadata; onGrant: (g: PetSensitive) => void }) {

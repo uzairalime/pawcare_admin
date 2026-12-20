@@ -45,8 +45,12 @@ export interface QrAlert { id: string; pet: string; breed: string; species: "dog
 export interface AdminUserRow {
   id: string; name: string; email: string; country: "GB"|"IE"|string;
   pets: number; plan: "free"|"premium"|"lifetime"|"trial"|"comp";
-  status: "active"|"suspended"; signedUp: string; lastActive: string;
+  status: AccountStatus; signedUp: string; lastActive: string;
   devices: number; householdSize: number; tags: string[];
+  // 0007 state columns. statusNote is trust readers only and null otherwise.
+  statusReasonCode?: string | null; statusChangedAt?: string | null;
+  statusUntil?: string | null; restrictionScope?: RestrictionScope | null;
+  statusNote?: string | null;
 }
 export interface PetMetadata {
   id: string; userId: string; name: string; species: "dog"|"cat"; breed: string;
@@ -96,10 +100,9 @@ export interface Subscriptions {
   webhookEvents: { id: string; type: string; at: string; status: "processed"|"failed"|"duplicate"|"queued" }[];
   revenuecatConnected: boolean;
   rules: { freePets: number; remindersFree: boolean; recordsNeverLocked: boolean };
-  offer: OfferConfig; refunds: RefundRequest[];
+  offer: OfferConfig;
 }
 export interface OfferConfig { trialDays: number; freePetLimit: number; paywallHeadline: string; paywallSub: string; showLifetime: boolean; annualBestValue: boolean }
-export interface RefundRequest { id: string; user: string; userId: string | null; plan: string; amount: string; store: string; reason: string; at: string; status: "pending"|"approved"|"declined" }
 
 export interface ConfigVersion {
   version: number; status: "draft"|"published"|"superseded"; createdAt: string; createdBy: string;
@@ -160,9 +163,8 @@ export interface Trust {
   rules: { surface: string; limit: string; window: string; enabled: boolean }[];
   blocks: { id: string; surface: string; target: string; reason: string; at: string; active: boolean }[];
   anomalies: { at: string; surface: string; detail: string; severity: "high"|"medium"|"low" }[];
-  abuseReports: AbuseReport[]; qrAlerts: QrAlert[];
+  qrAlerts: QrAlert[];
 }
-export interface AbuseReport { id: string; surface: string; target: string; detail: string; at: string; severity: "high"|"medium"|"low"; status: "open"|"resolved" }
 
 export interface AuditEntry {
   id: string; at: string; actor: string; action: string; targetType: string;
@@ -191,3 +193,155 @@ export interface SettingsData {
 }
 
 export interface Session { email: string; name: string; role: AdminRole; demo: boolean; totpVerified: boolean }
+
+// ---------------------------------------------------------------------------
+// Moderation & refunds (migrations 0007-0010; contract in
+// pawcare/docs/moderation-refunds-contract.md). Nothing is live yet, so the
+// Supabase implementation builds against the documented views and RPCs and
+// demo mode carries sample data for every screen.
+export type AccountStatus = "active"|"secured"|"restricted"|"suspended"|"terminated";
+export type RestrictionScope = "links"|"invites"|"both";
+export type ReasonCode = "suspected_compromise"|"link_abuse"|"finder_scam"|"payment_fraud"|
+  "chargeback"|"security_attack"|"illegal_content"|"terms_breach"|"household_dispute"|
+  "user_request"|"mistake_reversed";
+
+export interface ModerationConfig {
+  goodwillRefundDays: number; suspensionDefaultDays: number; suspensionReviewDays: number;
+  finderMessageMode: "label"|"hold"; fraudRecordMonths: number;
+  ownerDeleteDispute: "transfer_first"|"owner_wins"; appealWindowMonths: number;
+  appealDecisionWorkingDays: number; exportWindowDays: number; deletionSoftDays: number;
+  coolingOffDays: number; refundDeadlineDays: number;
+  /** false when moderation_config() isn't reachable yet and these are the contract defaults. */
+  fromDatabase: boolean;
+}
+
+/**
+ * One state change. `note` is internal and never leaves the database;
+ * `userFacingFacts` is what the enforcement email says happened, in
+ * observable terms. It travels as p_user_facing_facts (0012), lives only
+ * in the outbox payload, and beats the template's generic floor for the
+ * reason code. Leaving it out is honest too: the floor still sends.
+ */
+export interface SetAccountStatusInput {
+  userId: string; status: AccountStatus; reasonCode: ReasonCode; note: string;
+  userFacingFacts?: string; restrictionScope?: RestrictionScope | null;
+  durationDays?: number | null; until?: string | null; openEnded?: boolean;
+}
+export interface SessionRevokeOutcome {
+  state: "not_needed"|"done"|"not_deployed"|"failed"; detail: string;
+}
+export interface AccountStatusResult {
+  status: AccountStatus; restrictionScope: RestrictionScope | null;
+  statusUntil: string | null; auditId: string | null; emailQueued: boolean;
+  requiresSessionRevoke: boolean; sessionRevoke: SessionRevokeOutcome;
+  factsDelivered: boolean;
+}
+
+export type SafetyCaseType = "link_message"|"account"|"household"|"system_signal";
+export type SafetySeverity = "low"|"medium"|"high"|"critical";
+export type SafetyStatus = "new"|"acknowledged"|"in_review"|"action_taken"|"no_violation"|"escalated";
+export type SafetyOutcome = "no_violation"|"link_paused"|"sender_blocked"|"member_removed"|
+  "account_restricted"|"account_suspended"|"account_terminated"|"content_removed"|
+  "referred_authorities"|"duplicate"|"other";
+export interface SafetyCase {
+  id: string; caseType: SafetyCaseType; severity: SafetySeverity; status: SafetyStatus;
+  source: string; targetType: string; targetId: string | null;
+  petId: string | null; petName: string | null; petSpecies: string | null;
+  subjectUserId: string | null; subjectEmail: string | null; subjectName: string | null;
+  subjectStatus: AccountStatus | null; reporterUserId: string | null; reporterEmail: string | null;
+  subjectHash: string | null; detail: string; evidence: Record<string, unknown>;
+  outcome: SafetyOutcome | null; outcomeNote: string | null; assigneeAdminId: string | null;
+  createdAt: string; updatedAt: string; acknowledgedAt: string | null; resolvedAt: string | null;
+  /** False for every link_message case: the attached account is usually the victim. */
+  canDeleteSubject: boolean; isAnomaly: boolean;
+}
+export interface SafetyQueue { cases: SafetyCase[]; admins: { id: string; name: string; email: string }[]; meId: string | null }
+
+export interface Appeal {
+  id: string; userId: string; userEmail: string; displayName: string;
+  currentStatus: AccountStatus; currentScope: RestrictionScope | null; currentUntil: string | null;
+  snapshot: Record<string, unknown>; message: string; submittedAt: string;
+  decisionDueAt: string; isOverdue: boolean; decidedAt: string | null;
+  decidedBy: string | null; outcome: "upheld"|"overturned"|"reduced"|null;
+  decisionReasons: string | null; status: "pending"|"decided";
+}
+export interface DecideAppealInput {
+  appealId: string; userId: string; outcome: "upheld"|"overturned"|"reduced"; reasons: string;
+  newStatus?: "active"|"restricted"|"suspended" | null;
+  restrictionScope?: RestrictionScope | null; until?: string | null;
+}
+
+export interface DeletionImpactPet {
+  petId: string; name: string; species: string; status: string;
+  householdMembers: { userId: string; role: string; displayName: string; email: string; accountStatus: string }[];
+  transferCandidates: string[];
+  records: { vaccines: number; medications: number; doses: number; documents: number; photos: number; vetVisits: number };
+  qrEnabled: boolean; activeSitterLinks: number;
+}
+export interface DeletionImpact {
+  user: { id: string; email: string; displayName: string; accountStatus: AccountStatus; createdAt: string };
+  pets: DeletionImpactPet[];
+  sharedPets: { petId: string; name: string; role: string; ownerId: string }[];
+  subscription: { store: string; productId: string; status: string; currentPeriodEnd: string | null;
+    willRenew: boolean; isLifetime: boolean; storeKeepsBilling: boolean } | null;
+  activeLinks: { qr: number; sitter: number };
+  openCases: number; openAppeals: number; ownerDeleteDispute: string;
+}
+export interface ScheduleDeletionInput {
+  userId: string; reasonCode: ReasonCode; note: string; userFacingFacts?: string;
+  typedConfirmation: string; safetyCaseId?: string | null;
+  transferChoices: Record<string, "transfer"|"delete">;
+}
+export interface DeletionRequest {
+  id: string; subjectUserId: string; userEmail: string | null; displayName: string | null;
+  accountStatus: AccountStatus | null; requestedBy: "self"|"admin"|"termination";
+  reasonCode: string; note: string | null; safetyCaseId: string | null;
+  requestedAt: string; scheduledFor: string; hardDeleteBy: string | null; exportUntil: string;
+  status: "scheduled"|"export_window"|"completed"|"cancelled";
+  transferChoices: Record<string, string>; claimedAt: string | null;
+  attempts: number; lastError: string | null; completedAt: string | null; cancelledAt: string | null;
+  impact: DeletionImpact | null;
+  offers: { id: string; petId: string; petName: string | null; toUserId: string; toEmail: string | null;
+    status: "offered"|"accepted"|"declined"|"expired"; expiresAt: string; executedAt: string | null }[];
+  /** Only set on the value scheduleDeletion returns, never stored. */
+  factsDelivered?: boolean; sessionRevoke?: SessionRevokeOutcome;
+}
+
+export type RefundRequestStatus = "new"|"in_progress"|"sent_to_store"|"refunded"|"closed_no_refund";
+export interface RefundEvent {
+  id: string; userId: string | null; ownerName: string | null; ownerEmail: string | null;
+  countryCode: string | null; store: string; productId: string | null; isLifetime: boolean;
+  subscriptionStatus: string | null; refundedAt: string; amount: number | null;
+  currency: string | null; environment: string | null; originalTransactionId: string | null;
+  webhookEventType: string | null; eventKind: "refund"|"chargeback"|"revoke";
+  initiatedBy: string; isLatestPeriod: boolean | null; entitlementState: string; isChargeback: boolean;
+}
+export interface RefundCase {
+  id: string; userId: string; userEmail: string | null; displayName: string | null;
+  countryCode: string | null; accountStatus: AccountStatus | null; store: string | null;
+  plan: string | null; kind: string; message: string; purchaseAt: string | null;
+  receivedAt: string; statutoryWindowEnds: string | null; refundDueBy: string | null;
+  isOverdue: boolean; withinStatutoryWindow: boolean; status: RefundRequestStatus;
+  actionTaken: string | null; subscriptionId: string | null; refundEventId: string | null;
+  handledBy: string | null; updatedAt: string; closedAt: string | null;
+}
+export interface RefundFlag {
+  flag: string; severity: string; userId: string | null; userEmail: string | null;
+  subscriptionId: string | null; refundEventId: string | null; refundRequestId: string | null;
+  store: string | null; amount: number | null; currency: string | null; eventAt: string | null;
+  detail: Record<string, unknown>;
+}
+export interface NoticeLogRow {
+  id: string; userId: string | null; userEmail: string | null; templateKey: string;
+  status: string; provider: string | null; providerMessageId: string | null;
+  error: string | null; at: string;
+}
+export interface RefundSummary {
+  byCurrency: { currency: string | null; store: string; eventKind: string; events: number; amount: number | null }[];
+  requests: Record<string, number>; requestsByKind: Record<string, number>;
+  overdueRequests: number; goodwillRefundDays: number;
+}
+export interface RefundsData {
+  events: RefundEvent[]; requests: RefundCase[]; reconciliation: RefundFlag[];
+  notices: NoticeLogRow[]; summary: RefundSummary;
+}

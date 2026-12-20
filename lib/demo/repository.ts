@@ -6,11 +6,15 @@
 // across a reload and no real person or pet appears anywhere in here.
 import type { AdminRepository } from "../repository";
 import { addDays, granularity, previousRange, rangeDays, today } from "../range";
+import { MODERATION_FLAT_DEFAULTS, checkUserFacingFacts, moderationFromFlat } from "../moderation";
 import type {
   AdminUserRow, Analytics, AuditEntry, Content, DateRange, FunnelStep, Kpi,
   Messaging, Operations, Overview, PetMetadata, PetSensitive, Privacy,
   ReferenceItem, SeriesPoint, Session, SettingsData, Subscriptions, Support,
   SupportTicket, Trust, UserDetail, QrAlert, OfferConfig, Announcement,
+  AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
+  ModerationConfig, RefundRequestStatus, RefundsData, SafetyCase, SafetyOutcome,
+  SafetyQueue, SafetySeverity, SessionRevokeOutcome, SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput,
 } from "../types";
 
 // ---------- deterministic helpers ----------
@@ -56,7 +60,7 @@ function buildUsers(): DemoUser[] {
           { at: addDays(today(), -(6+Math.floor(r()*10))), kind: "Weight", detail: "Weigh-in logged at home" },
         ],
         travel: r() < 0.35 ? "GB → FR trip planned; AHC window tracked from real vaccine dates" : "No trip planned",
-        qrStatus: r() < 0.6 ? "QR tag active — finder page shows a relay form only" : "No QR tag yet",
+        qrStatus: (i === 0 && p === 0) || r() < 0.6 ? "QR tag active — finder page shows a relay form only" : "No QR tag yet",
         sitter: r() < 0.25 ? "Sitter handover link used recently, now expired" : "No sitter handover yet",
       });
     }
@@ -64,9 +68,18 @@ function buildUsers(): DemoUser[] {
     users.push({
       id: `user-${i}`, name, email: `${name.toLowerCase().replace(/[^a-z]+/g, ".")}@example.${country === "IE" ? "ie" : "co.uk"}`,
       country, pets: petCount, plan: i === 0 ? "premium" : premium ? (r() < 0.15 ? "lifetime" : r() < 0.25 ? "trial" : "premium") : "free",
-      status: i === 57 ? "suspended" : "active", signedUp,
+      status: i === 57 ? "suspended" : i === 53 ? "secured" : i === 54 ? "restricted" : i === 59 ? "terminated" : "active",
+      statusReasonCode: i === 57 ? "finder_scam" : i === 53 ? "suspected_compromise" : i === 54 ? "link_abuse" : i === 59 ? "payment_fraud" : null,
+      statusNote: i === 57 ? "Sample: finder messages reported by two owners; review with the appeal."
+        : i === 53 ? "Sample: 18 code attempts in an hour, secured by a person."
+        : i === 54 ? "Sample: QR page changed eleven times in a week; links paused, care untouched."
+        : i === 59 ? "Sample: chargeback after two refunds; export window running." : null,
+      statusChangedAt: [53, 54, 57, 59].includes(i) ? addDays(today(), -9) + "T10:24:00Z" : null,
+      statusUntil: i === 57 ? addDays(today(), 18) + "T10:24:00Z" : null,
+      restrictionScope: i === 54 ? "links" : null,
+      signedUp,
       lastActive: addDays(today(), -Math.floor(r() * 12)), devices: r() < 0.25 ? 2 : 1,
-      householdSize: r() < 0.4 ? 2 + Math.floor(r() * 2) : 1,
+      householdSize: i === 0 ? 3 : [57, 59, 12].includes(i) ? 2 : r() < 0.4 ? 2 + Math.floor(r() * 2) : 1,
       tags: [...(i === 0 ? ["pilot"] : []), ...(r() < 0.2 ? ["first-year"] : []), ...(r() < 0.15 ? ["medication"] : [])],
       petsList,
       premiumAt: premium || i === 0 ? addDays(signedUp, 3 + Math.floor(r() * 40)) : null,
@@ -127,11 +140,13 @@ export class DemoRepository implements AdminRepository {
   private adminsState: SettingsData["admins"] | null = null;
   private offerState: OfferConfig = { trialDays: 14, freePetLimit: 2, paywallHeadline: "PawCare Premium, for the whole household", paywallSub: "Reminders stay free. Your records are never locked — Premium sells convenience, not care.", showLifetime: true, annualBestValue: true };
   private promosState: Subscriptions["promos"] | null = null;
-  private refundsState: Subscriptions["refunds"] | null = null;
+  private refundsDataState: Omit<RefundsData, "summary"> | null = null;
+  private safetyState: SafetyCase[] | null = null;
+  private appealsState: Appeal[] | null = null;
+  private deletionsState: DeletionRequest[] | null = null;
   private campaignsState: Messaging["campaigns"] | null = null;
   private staleTokens = 9;
   private maintenanceState = { enabled: false, message: "", minVersion: "0.9.0", forceBelow: "0.8.0" };
-  private abuseState: Trust["abuseReports"] | null = null;
   private rulesState: Trust["rules"] | null = null;
   private restoreScheduled: string | null = null;
   private qrAlerts(): QrAlert[] { return [
@@ -351,10 +366,433 @@ export class DemoRepository implements AdminRepository {
     };
   }
   async revokeBreakGlass(grantId: string) { this.grants.delete(grantId); this.log("break_glass.revoke", "grant", grantId, null); }
-  async setAccountStatus(userId: string, status: "active" | "suspended", reason: string) {
-    const u = this.usersData.find((x) => x.id === userId); if (!u) return;
-    this.log(status === "suspended" ? "account.suspend" : "account.reactivate", "user", u.name, reason, u.status, status);
-    u.status = status;
+  // --- Moderation & refunds, sample data -----------------------------------
+  // Clearly demo: example addresses, the same generated households as the
+  // rest of the panel, and cases chosen to show the rules that matter — a
+  // finder scam where the attached account is the victim, an overdue appeal,
+  // a transfer offer, and refunds in two currencies that never add up.
+  private at(days: number, time = "10:24:00") { return `${addDays(today(), days)}T${time}Z`; }
+  private person(id: string) { return this.usersData.find((u) => u.id === id)!; }
+  async moderationConfig(): Promise<ModerationConfig> {
+    const c = await this.content();
+    const live = c.config.find((v) => v.status === "published");
+    return moderationFromFlat({ ...MODERATION_FLAT_DEFAULTS, ...(live?.values ?? {}) }, true);
+  }
+  async revokeSessions(): Promise<SessionRevokeOutcome> {
+    return { state: "done", detail: "Demo: every device would be signed out here. Refresh dies at once; an access token issued earlier could still read until it expires." };
+  }
+  async setAccountStatus(x: SetAccountStatusInput): Promise<AccountStatusResult> {
+    const u = this.usersData.find((y) => y.id === x.userId);
+    if (!u) throw new Error("User not found");
+    if (x.note.trim().length < 5) throw new Error("This action needs a note a colleague could act on");
+    if (x.status === "restricted" && !x.restrictionScope) throw new Error("A restriction needs a scope: links, invites or both");
+    if (x.status === "secured" && !["suspected_compromise", "security_attack"].includes(x.reasonCode))
+      throw new Error("Secured is for suspected compromise, not punishment — pick the state that matches");
+    const facts = checkUserFacingFacts(x.userFacingFacts);
+    if (facts && x.status === "active" && u.status === "active")
+      throw new Error("This change sends no email, so there's nowhere for user-facing facts to go — leave them out, or make the change that actually notifies the person");
+    const cfg = await this.moderationConfig();
+    const before = u.status;
+    let until = x.until ?? (x.durationDays ? new Date(Date.now() + x.durationDays * 86400000).toISOString() : null);
+    if (x.status === "suspended" && !until && !x.openEnded && cfg.suspensionDefaultDays > 0)
+      until = new Date(Date.now() + cfg.suspensionDefaultDays * 86400000).toISOString();
+    if (!["restricted", "suspended"].includes(x.status)) until = null;
+    u.status = x.status; u.statusReasonCode = x.reasonCode; u.statusNote = x.note;
+    u.statusChangedAt = new Date().toISOString(); u.statusUntil = until;
+    u.restrictionScope = x.status === "restricted" ? x.restrictionScope ?? null : null;
+    this.log(`user.${x.status}`, "user", u.name, x.note, before,
+      `${x.status}${u.restrictionScope ? ` (${u.restrictionScope})` : ""}${until ? ` until ${until.slice(0, 10)}` : ""} · ${x.reasonCode}${x.userFacingFacts ? " · user-facing facts queued with the notice" : ""}`);
+    // Termination schedules its own deletion in SQL; demo does the same.
+    if (x.status === "terminated" && !(await this.deletionRequests())
+      .some((d) => d.subjectUserId === u.id && ["scheduled", "export_window"].includes(d.status))) {
+      const impact = await this.deletionImpact(u.id);
+      this.deletionsState!.unshift(this.makeDeletion(impact, "termination", x.reasonCode, x.note,
+        {}, this.at(cfg.exportWindowDays), "export_window", null));
+    }
+    if (before === "terminated" && x.status !== "terminated" && this.deletionsState)
+      this.deletionsState.filter((d) => d.subjectUserId === u.id && d.requestedBy === "termination"
+        && ["scheduled", "export_window"].includes(d.status))
+        .forEach((d) => { d.status = "cancelled"; d.cancelledAt = new Date().toISOString(); });
+    const needs = ["secured", "suspended", "terminated"].includes(x.status);
+    return { status: x.status, restrictionScope: u.restrictionScope ?? null, statusUntil: until,
+      auditId: `audit-${this.counter}`, emailQueued: x.status !== "active" || before !== "active",
+      requiresSessionRevoke: needs,
+      sessionRevoke: needs ? await this.revokeSessions()
+        : { state: "not_needed", detail: "This state doesn't revoke sessions." },
+      factsDelivered: Boolean(facts) && (x.status !== "active" || before !== "active") };
+  }
+
+  private seedSafety(): SafetyCase[] {
+    const u = (id: string) => this.person(id);
+    const base = { targetId: null, petId: null, petName: null, petSpecies: null,
+      reporterUserId: null, reporterEmail: null, subjectHash: null, evidence: {},
+      outcome: null, outcomeNote: null, assigneeAdminId: null, acknowledgedAt: null,
+      resolvedAt: null, isAnomaly: false } as const;
+    return [
+      { ...base, id: "sc1", caseType: "link_message", severity: "high", status: "new", source: "user",
+        targetType: "qr_scan_event", petId: "pet-0-0", petName: "Milo", petSpecies: "dog",
+        subjectUserId: "user-0", subjectEmail: u("user-0").email, subjectName: u("user-0").name,
+        subjectStatus: u("user-0").status, reporterUserId: "user-0", reporterEmail: u("user-0").email,
+        subjectHash: "9f2c41aa07be", canDeleteSubject: false,
+        detail: "Finder message asks for a £200 “release fee” and a six-digit code before saying where Milo is. The owner reported it from the message itself and has already blocked the sender.",
+        evidence: { suspicion_reasons: ["asks_for_money", "asks_for_code", "urgency_or_threat"], delivery_status: "delivered", owner_blocked_sender: true },
+        createdAt: this.at(0, "08:12:00"), updatedAt: this.at(0, "08:12:00") },
+      { ...base, id: "sc2", caseType: "system_signal", severity: "medium", status: "new", source: "system",
+        targetType: "public_link", petId: "pet-0-0", petName: "Milo", petSpecies: "dog",
+        subjectUserId: "user-0", subjectEmail: u("user-0").email, subjectName: u("user-0").name,
+        subjectStatus: u("user-0").status, canDeleteSubject: true, isAnomaly: true,
+        detail: "One QR tag drew 63 views in an hour, above the 50-view tripwire. That's what scraping looks like, and it's also what a genuinely lost dog looks like.",
+        evidence: { link_views_in_hour: 63, threshold: 50, rate_limited: 11, account_touched: false },
+        createdAt: this.at(0, "07:00:00"), updatedAt: this.at(0, "07:00:00") },
+      { ...base, id: "sc3", caseType: "account", severity: "high", status: "in_review", source: "chargeback",
+        targetType: "webhook_event", subjectUserId: "user-59", subjectEmail: u("user-59").email,
+        subjectName: u("user-59").name, subjectStatus: u("user-59").status, canDeleteSubject: true,
+        assigneeAdminId: "ad1", acknowledgedAt: this.at(-2),
+        detail: "A yearly Premium charge was charged back through the bank after two earlier refunds on the same store account. Access is revoked; the records aren't going anywhere while this is reviewed.",
+        evidence: { event_kind: "chargeback", earlier_refunds: 2, entitlement_state: "revoked" },
+        createdAt: this.at(-3), updatedAt: this.at(-1) },
+      { ...base, id: "sc4", caseType: "household", severity: "medium", status: "acknowledged", source: "user",
+        targetType: "family_member", petId: u("user-8").petsList[0].id, petName: u("user-8").petsList[0].name,
+        petSpecies: u("user-8").petsList[0].species, subjectUserId: "user-8",
+        subjectEmail: u("user-8").email, subjectName: u("user-8").name, subjectStatus: u("user-8").status,
+        reporterEmail: `household1.${u("user-8").email}`, canDeleteSubject: true,
+        detail: "A family member says they were removed during a separation and can't see the vaccination history they helped keep. Owner controls already did the removal; this is about export and what happens next.",
+        evidence: { member_removed: true, records_authored_by_member: 34 },
+        createdAt: this.at(-4), updatedAt: this.at(-4), acknowledgedAt: this.at(-4) },
+      { ...base, id: "sc5", caseType: "link_message", severity: "low", status: "no_violation", source: "public",
+        targetType: "qr_profile", petId: "pet-0-1", petName: "Luna", petSpecies: "cat",
+        subjectUserId: "user-0", subjectEmail: u("user-0").email, subjectName: u("user-0").name,
+        subjectStatus: u("user-0").status, subjectHash: "41de08c2b7a1", canDeleteSubject: false,
+        detail: "“Report this page” from the public QR page: the finder thought the phone number should be visible.",
+        outcome: "no_violation", outcomeNote: "The relay is working as designed. No number is shown on purpose, and the page says why.",
+        assigneeAdminId: "ad1", createdAt: this.at(-9), updatedAt: this.at(-8), resolvedAt: this.at(-8) },
+      { ...base, id: "sc6", caseType: "system_signal", severity: "critical", status: "escalated", source: "system",
+        targetType: "account", subjectUserId: "user-53", subjectEmail: u("user-53").email,
+        subjectName: u("user-53").name, subjectStatus: u("user-53").status, canDeleteSubject: true,
+        isAnomaly: true, assigneeAdminId: "ad1",
+        detail: "18 one-time-code attempts in an hour against one address. The account was secured by a person afterwards; the signal itself changed nothing.",
+        evidence: { otp_friction_events: 18, threshold: 10, account_touched: false },
+        createdAt: this.at(-1), updatedAt: this.at(-1) },
+    ];
+  }
+  async safetyQueue(): Promise<SafetyQueue> {
+    this.safetyState ??= this.seedSafety();
+    // Subject state is read live from the directory, as the view does.
+    for (const c of this.safetyState)
+      if (c.subjectUserId) c.subjectStatus = this.usersData.find((u) => u.id === c.subjectUserId)?.status ?? c.subjectStatus;
+    return { cases: this.safetyState, meId: "ad1",
+      admins: [{ id: "ad1", name: "Uzair Ali", email: "uzair@pawcare.example" },
+        { id: "ad2", name: "Dr Ana Patel (vet reviewer)", email: "vet.reviewer@example.co.uk" }] };
+  }
+  async updateSafetyCase(id: string, patch: { status?: SafetyStatus; severity?: SafetySeverity;
+    assigneeAdminId?: string | null; clearAssignee?: boolean }) {
+    const c = (this.safetyState ??= this.seedSafety()).find((x) => x.id === id); if (!c) return;
+    if (c.resolvedAt) throw new Error("That case is resolved");
+    if (patch.status && ["action_taken", "no_violation"].includes(patch.status))
+      throw new Error("Use the resolve form to close a case — closing needs an outcome");
+    if (patch.status) { c.status = patch.status; if (patch.status === "acknowledged") c.acknowledgedAt ??= new Date().toISOString(); }
+    if (patch.severity) c.severity = patch.severity;
+    if (patch.clearAssignee) c.assigneeAdminId = null;
+    else if (patch.assigneeAdminId) c.assigneeAdminId = patch.assigneeAdminId;
+    c.updatedAt = new Date().toISOString();
+    this.log("safety_case.updated", "safety_case", id, null, undefined, `${c.status} · ${c.severity} · ${c.assigneeAdminId ?? "unassigned"}`);
+  }
+  async resolveSafetyCase(id: string, outcome: SafetyOutcome, note: string) {
+    const c = (this.safetyState ??= this.seedSafety()).find((x) => x.id === id); if (!c) return;
+    if (note.trim().length < 5) throw new Error("Resolving needs a note saying what you found");
+    c.outcome = outcome; c.outcomeNote = note.trim();
+    c.status = outcome === "no_violation" ? "no_violation" : "action_taken";
+    c.resolvedAt = new Date().toISOString(); c.assigneeAdminId ??= "ad1";
+    this.log("safety_case.resolved", "safety_case", id, note, undefined, outcome);
+  }
+
+  async appeals(): Promise<Appeal[]> {
+    if (!this.appealsState) {
+      const mk = (id: string, userId: string, submitted: number, due: number, message: string,
+        extra: Partial<Appeal> = {}): Appeal => {
+        const u = this.person(userId);
+        return { id, userId, userEmail: u.email, displayName: u.name, currentStatus: u.status,
+          currentScope: u.restrictionScope ?? null, currentUntil: u.statusUntil ?? null,
+          snapshot: { account_status: u.status, reason_code: u.statusReasonCode ?? "terms_breach",
+            restriction_scope: u.restrictionScope ?? null, status_until: u.statusUntil ?? null },
+          message, submittedAt: this.at(submitted), decisionDueAt: this.at(due),
+          isOverdue: due < 0, decidedAt: null, decidedBy: null, outcome: null,
+          decisionReasons: null, status: "pending", ...extra };
+      };
+      this.appealsState = [
+        mk("ap1", "user-57", -11, -4,
+          "I didn't send those messages. My phone was repaired that week and I only got it back on Friday. I can see Milo's records but I can't mark his doses, and my partner is doing everything."),
+        mk("ap2", "user-54", -2, 3,
+          "The QR page kept changing because our sitter was testing it before a trip, not because anyone was scraping it. Can the links come back?"),
+        mk("ap3", "user-20", -40, -33, "I think you've got the wrong account — I've never shared a sitter link.",
+          { status: "decided", isOverdue: false, decidedAt: this.at(-36), decidedBy: "ad1",
+            outcome: "overturned",
+            decisionReasons: "You were right: the link belonged to a different household with a similar address. Everything is back, and we're sorry.",
+            snapshot: { account_status: "restricted", reason_code: "link_abuse", restriction_scope: "links" } }),
+      ];
+    }
+    for (const a of this.appealsState) {
+      const u = this.usersData.find((x) => x.id === a.userId);
+      if (u) { a.currentStatus = u.status; a.currentScope = u.restrictionScope ?? null; a.currentUntil = u.statusUntil ?? null; }
+      a.isOverdue = a.status === "pending" && a.decisionDueAt < new Date().toISOString();
+    }
+    return this.appealsState;
+  }
+  async decideAppeal(x: DecideAppealInput) {
+    const a = (await this.appeals()).find((y) => y.id === x.appealId); if (!a) throw new Error("Appeal not found");
+    if (a.decidedAt) throw new Error("That appeal was already decided");
+    const rank: Record<string, number> = { active: 0, restricted: 1, secured: 2, suspended: 3, terminated: 4 };
+    if (x.outcome === "reduced") {
+      if (!x.newStatus) throw new Error("A reduced outcome needs the lesser state");
+      if (rank[x.newStatus] >= rank[a.currentStatus]
+        && !(x.newStatus === "suspended" && a.currentStatus === "suspended" && x.until))
+        throw new Error(`${x.newStatus} isn't lesser than ${a.currentStatus} — reduced has to mean reduced`);
+    }
+    const u = this.person(a.userId);
+    if (x.outcome === "overturned")
+      await this.setAccountStatus({ userId: u.id, status: "active", reasonCode: "mistake_reversed",
+        note: `Appeal overturned: ${x.reasons}` });
+    else if (x.outcome === "reduced" && x.newStatus)
+      await this.setAccountStatus({ userId: u.id, status: x.newStatus,
+        reasonCode: (a.snapshot.reason_code as never) ?? "terms_breach",
+        note: `Appeal reduced: ${x.reasons}`, restrictionScope: x.restrictionScope ?? null,
+        until: x.until ?? null, openEnded: x.newStatus === "suspended" && !x.until });
+    a.decidedAt = new Date().toISOString(); a.decidedBy = "ad1"; a.outcome = x.outcome;
+    a.decisionReasons = x.reasons.trim(); a.status = "decided"; a.isOverdue = false;
+    this.log("appeal.decided", "appeal", a.id, x.reasons, undefined, x.outcome);
+    return x.outcome === "reduced" && x.newStatus === "suspended" ? this.revokeSessions()
+      : { state: "not_needed" as const, detail: "This decision doesn't call for signing devices out." };
+  }
+
+  async deletionImpact(userId: string): Promise<DeletionImpact> {
+    const u = this.usersData.find((x) => x.id === userId);
+    if (!u) throw new Error("User not found");
+    const cfg = await this.moderationConfig();
+    const members = (petIndex: number) => Array.from({ length: Math.max(0, u.householdSize - 1) }, (_, i) => ({
+      userId: `${u.id}-member-${i + 1}`, role: i === 0 ? "family" : "caregiver",
+      displayName: `${["Sam", "Jo", "Alex"][i % 3]} ${u.name.split(" ").slice(-1)[0]}`,
+      email: `household${i + 1}.${u.email}`, accountStatus: "active",
+    })).filter((_, i) => petIndex === 0 || i === 0);
+    const cases = (this.safetyState ??= this.seedSafety())
+      .filter((c) => c.subjectUserId === userId && !c.resolvedAt).length;
+    const appeals = (await this.appeals()).filter((a) => a.userId === userId && a.status === "pending").length;
+    return {
+      user: { id: u.id, email: u.email, displayName: u.name, accountStatus: u.status, createdAt: u.signedUp },
+      pets: u.petsList.map((p, i) => {
+        const m = members(i);
+        return { petId: p.id, name: p.name, species: p.species, status: "active",
+          householdMembers: m, transferCandidates: m.filter((x) => x.role === "family").map((x) => x.userId),
+          records: { vaccines: p.counts.vaccines, medications: p.counts.medications,
+            doses: p.counts.medications * 46, documents: p.counts.documents,
+            photos: p.counts.photos, vetVisits: p.counts.visits },
+          qrEnabled: (p.qrStatus ?? "").includes("active"), activeSitterLinks: i === 0 && u.householdSize > 1 ? 1 : 0 };
+      }),
+      sharedPets: u.householdSize > 1 ? [{ petId: "pet-shared-demo", name: "Bruno", role: "family", ownerId: "user-11" }] : [],
+      subscription: u.plan === "free" ? null : { store: u.plan === "comp" ? "manual" : "app_store",
+        productId: u.plan === "lifetime" ? "pawcare_lifetime" : "pawcare_premium_yearly",
+        status: "active", currentPeriodEnd: this.at(140), willRenew: u.plan !== "lifetime",
+        isLifetime: u.plan === "lifetime", storeKeepsBilling: u.plan !== "lifetime" && u.plan !== "comp" },
+      activeLinks: { qr: u.petsList.filter((p) => (p.qrStatus ?? "").includes("active")).length,
+        sitter: u.householdSize > 1 ? 1 : 0 },
+      openCases: cases, openAppeals: appeals, ownerDeleteDispute: cfg.ownerDeleteDispute,
+    };
+  }
+  private makeDeletion(impact: DeletionImpact, requestedBy: DeletionRequest["requestedBy"],
+    reasonCode: string, note: string | null, choices: Record<string, string>, scheduledFor: string,
+    status: DeletionRequest["status"], safetyCaseId: string | null): DeletionRequest {
+    const id = `del-${++this.counter}`;
+    return { id, subjectUserId: impact.user.id, userEmail: impact.user.email,
+      displayName: impact.user.displayName, accountStatus: impact.user.accountStatus,
+      requestedBy, reasonCode, note, safetyCaseId, requestedAt: new Date().toISOString(),
+      scheduledFor, hardDeleteBy: reasonCode === "user_request" ? scheduledFor : null,
+      exportUntil: scheduledFor, status, transferChoices: choices, claimedAt: null, attempts: 0,
+      lastError: null, completedAt: null, cancelledAt: null, impact,
+      offers: impact.pets.flatMap((p) => p.transferCandidates.map((to, i) => ({
+        id: `${id}-offer-${p.petId}-${i}`, petId: p.petId, petName: p.name, toUserId: to,
+        toEmail: p.householdMembers.find((m) => m.userId === to)?.email ?? null,
+        status: "offered" as const, expiresAt: scheduledFor, executedAt: null }))) };
+  }
+  async deletionRequests(): Promise<DeletionRequest[]> {
+    if (!this.deletionsState) {
+      this.deletionsState = [];
+      const self = this.makeDeletion(await this.deletionImpact("user-12"), "self", "user_request",
+        null, {}, this.at(24), "scheduled", null);
+      self.requestedAt = this.at(-6);
+      if (self.offers[0]) self.offers[0].status = "accepted";
+      const term = this.makeDeletion(await this.deletionImpact("user-59"), "termination",
+        "payment_fraud", "Chargeback after two refunds; export window running.", {},
+        this.at(81), "export_window", null);
+      term.requestedAt = this.at(-9);
+      const done = this.makeDeletion(await this.deletionImpact("user-30"), "self", "user_request",
+        null, {}, this.at(-12), "completed", null);
+      done.requestedAt = this.at(-42); done.completedAt = this.at(-12);
+      this.deletionsState = [self, term, done];
+    }
+    return this.deletionsState;
+  }
+  async scheduleDeletion(x: ScheduleDeletionInput): Promise<DeletionRequest> {
+    const u = this.usersData.find((y) => y.id === x.userId);
+    if (!u) throw new Error("User not found");
+    if (x.typedConfirmation.trim().toLowerCase() !== u.email.toLowerCase())
+      throw new Error("Type the account's email address to confirm this deletion");
+    const facts = checkUserFacingFacts(x.userFacingFacts);
+    if (x.safetyCaseId) {
+      const c = (this.safetyState ??= this.seedSafety()).find((y) => y.id === x.safetyCaseId);
+      if (c?.caseType === "link_message")
+        throw new Error("A link-message case can't lead to deletion — the account attached to it is usually the victim (PC015)");
+    }
+    const open = (await this.deletionRequests())
+      .some((d) => d.subjectUserId === u.id && ["scheduled", "export_window"].includes(d.status));
+    if (open) throw new Error("A deletion is already scheduled for this account.");
+    const cfg = await this.moderationConfig();
+    const days = x.reasonCode === "user_request" ? Math.min(cfg.deletionSoftDays, 30) : cfg.deletionSoftDays;
+    const d = this.makeDeletion(await this.deletionImpact(u.id), "admin", x.reasonCode, x.note,
+      x.transferChoices, this.at(days), "scheduled", x.safetyCaseId ?? null);
+    this.deletionsState!.unshift(d);
+    if (u.status !== "terminated") {
+      u.status = "suspended"; u.statusUntil = null; u.restrictionScope = null;
+      u.statusReasonCode = x.reasonCode;
+      u.statusNote = `Disabled while a scheduled deletion runs its course: ${x.note}`;
+      u.statusChangedAt = new Date().toISOString(); d.accountStatus = "suspended";
+    }
+    this.log("deletion.scheduled", "user", u.name, x.note, undefined,
+      `${d.scheduledFor.slice(0, 10)} · ${d.offers.length} transfer offer(s)${x.userFacingFacts ? " · user-facing facts queued" : ""}`);
+    return { ...d, factsDelivered: Boolean(facts), sessionRevoke: await this.revokeSessions() };
+  }
+  async cancelDeletion(id: string, reason: string): Promise<boolean> {
+    const d = (await this.deletionRequests()).find((x) => x.id === id);
+    if (!d || !["scheduled", "export_window"].includes(d.status) || d.claimedAt) return false;
+    d.status = "cancelled"; d.cancelledAt = new Date().toISOString();
+    d.offers.filter((o) => o.status === "offered").forEach((o) => { o.status = "expired"; });
+    this.log("deletion.cancelled", "user", d.displayName ?? d.subjectUserId, reason);
+    return true;
+  }
+
+  private seedRefunds(): Omit<RefundsData, "summary"> {
+    const u = (id: string) => this.person(id);
+    const ev = (id: string, userId: string, days: number, store: string, amount: number,
+      currency: string, extra: Partial<RefundsData["events"][0]> = {}): RefundsData["events"][0] => ({
+      id, userId, ownerName: u(userId).name, ownerEmail: u(userId).email,
+      countryCode: u(userId).country, store, productId: "pawcare_premium_yearly", isLifetime: false,
+      subscriptionStatus: "refunded", refundedAt: this.at(days), amount, currency,
+      environment: "production", originalTransactionId: `txn-demo-${id}`,
+      webhookEventType: "CANCELLATION", eventKind: "refund", initiatedBy: "customer_support",
+      isLatestPeriod: true, entitlementState: "revoked", isChargeback: false, ...extra });
+    const req = (id: string, userId: string, kind: string, store: string, received: number,
+      message: string, extra: Partial<RefundsData["requests"][0]> = {}): RefundsData["requests"][0] => ({
+      id, userId, userEmail: u(userId).email, displayName: u(userId).name,
+      countryCode: u(userId).country, accountStatus: u(userId).status, store,
+      plan: "pawcare_premium_yearly", kind, message, purchaseAt: this.at(received - 6),
+      receivedAt: this.at(received), statutoryWindowEnds: null, refundDueBy: null,
+      isOverdue: false, withinStatutoryWindow: false, status: "new", actionTaken: null,
+      subscriptionId: null, refundEventId: null, handledBy: null,
+      updatedAt: this.at(received), closedAt: null, ...extra });
+    return {
+      events: [
+        ev("re1", "user-3", -2, "app_store", 29.99, "GBP"),
+        ev("re2", "user-5", -6, "play_store", 29.99, "EUR", { initiatedBy: "developer" }),
+        ev("re3", "user-59", -3, "play_store", 29.99, "GBP",
+          { eventKind: "chargeback", isChargeback: true, initiatedBy: "bank", webhookEventType: "CANCELLATION" }),
+        ev("re4", "user-9", -21, "app_store", 4.99, "EUR",
+          { productId: "pawcare_premium_monthly", isLatestPeriod: false, entitlementState: "active",
+            subscriptionStatus: "active", initiatedBy: "store" }),
+        ev("re5", "user-15", -12, "play_store", 29.99, "GBP",
+          { entitlementState: "unknown", subscriptionStatus: "active", initiatedBy: "unknown" }),
+      ],
+      requests: [
+        req("rr1", "user-15", "cooling_off", "play_store", -18,
+          "I bought Premium on the 2nd and I'm withdrawing within the cooling-off period. Please refund the yearly plan.",
+          { purchaseAt: this.at(-24), statutoryWindowEnds: this.at(-10), refundDueBy: this.at(-4),
+            isOverdue: true, withinStatutoryWindow: true, status: "in_progress",
+            actionTaken: "Found the Play transaction; the refund itself still needs doing in Play Console." }),
+        req("rr2", "user-21", "cooling_off", "app_store", -1,
+          "Changed my mind two days after buying. How do I get the money back?",
+          { purchaseAt: this.at(-3), statutoryWindowEnds: this.at(11), refundDueBy: this.at(13),
+            withinStatutoryWindow: true }),
+        req("rr3", "user-5", "duplicate", "play_store", -8,
+          "My partner already pays for Premium and I bought it again on my phone.",
+          { status: "refunded", refundEventId: "re2", closedAt: this.at(-6),
+            actionTaken: "Refunded in Play Console; RevenueCat revoked the entitlement and the records stayed put." }),
+        req("rr4", "user-3", "unintended_renewal", "app_store", -5,
+          "It renewed while we were away. Apple has already refunded me, I just want to check my records are safe.",
+          { status: "sent_to_store", refundEventId: "re1",
+            actionTaken: "Apple refunded it. Told them the records and reminders carry on free." }),
+        req("rr5", "user-27", "fault", "play_store", -3,
+          "Reminders stopped for a week after the update, so I don't think I should pay for this month."),
+      ],
+      reconciliation: [
+        { flag: "request_past_deadline", severity: "critical", userId: "user-15",
+          userEmail: u("user-15").email, subscriptionId: null, refundEventId: null,
+          refundRequestId: "rr1", store: "play_store", amount: null, currency: null,
+          eventAt: this.at(-4),
+          detail: { kind: "cooling_off", status: "in_progress",
+            explanation: "A valid withdrawal passed its refund deadline still open. This is the flag that matters most." } },
+        { flag: "refund_without_revoke", severity: "high", userId: "user-15",
+          userEmail: u("user-15").email, subscriptionId: null, refundEventId: "re5",
+          refundRequestId: null, store: "play_store", amount: 29.99, currency: "GBP",
+          eventAt: this.at(-12),
+          detail: { event_kind: "refund", is_latest_period: true, entitlement_state: "unknown",
+            subscription_status: "active",
+            explanation: "The ledger has a refund the subscription row never absorbed. Replay the webhook or check RevenueCat before touching entitlement." } },
+        { flag: "access_active_after_latest_refund", severity: "high", userId: "user-9",
+          userEmail: u("user-9").email, subscriptionId: null, refundEventId: "re4",
+          refundRequestId: null, store: "app_store", amount: 4.99, currency: "EUR",
+          eventAt: this.at(-21),
+          detail: { has_active_grant: true,
+            explanation: "has_premium still answers true. If an active grant explains it, this is fine; otherwise entitlement outlived the money." } },
+      ],
+      notices: [
+        { id: "no1", userId: "user-15", userEmail: u("user-15").email, templateKey: "withdrawal_acknowledged",
+          status: "sent", provider: "brevo", providerMessageId: "demo-1", error: null, at: this.at(-18) },
+        { id: "no2", userId: "user-15", userEmail: u("user-15").email, templateKey: "cooling_off_notice",
+          status: "sent", provider: "brevo", providerMessageId: "demo-2", error: null, at: this.at(-24) },
+        { id: "no3", userId: "user-15", userEmail: u("user-15").email, templateKey: "subscription_reminder",
+          status: "queued", provider: "brevo", providerMessageId: null,
+          error: "Brevo API key isn't in function secrets yet", at: this.at(-1) },
+        { id: "no4", userId: "user-3", userEmail: u("user-3").email, templateKey: "refund_access_ended",
+          status: "sent", provider: "brevo", providerMessageId: "demo-3", error: null, at: this.at(-2) },
+        { id: "no5", userId: "user-21", userEmail: u("user-21").email, templateKey: "withdrawal_acknowledged",
+          status: "sent", provider: "brevo", providerMessageId: "demo-4", error: null, at: this.at(-1) },
+        { id: "no6", userId: "user-5", userEmail: u("user-5").email, templateKey: "refund_access_ended",
+          status: "sent", provider: "brevo", providerMessageId: "demo-5", error: null, at: this.at(-6) },
+      ],
+    };
+  }
+  async refunds(range: DateRange): Promise<RefundsData> {
+    const d = (this.refundsDataState ??= this.seedRefunds());
+    const cfg = await this.moderationConfig();
+    const events = d.events.filter((e) => inRange(e.refundedAt.slice(0, 10), range));
+    const by = new Map<string, RefundsData["summary"]["byCurrency"][0]>();
+    for (const e of events) {
+      const k = `${e.currency}|${e.store}|${e.eventKind}`;
+      const row = by.get(k) ?? { currency: e.currency, store: e.store, eventKind: e.eventKind, events: 0, amount: 0 };
+      row.events++; row.amount = (row.amount ?? 0) + (e.amount ?? 0); by.set(k, row);
+    }
+    const count = (f: (r: RefundsData["requests"][0]) => string) => {
+      const out: Record<string, number> = {};
+      d.requests.filter((r) => inRange(r.receivedAt.slice(0, 10), range))
+        .forEach((r) => { out[f(r)] = (out[f(r)] ?? 0) + 1; });
+      return out;
+    };
+    return { events, requests: d.requests, reconciliation: d.reconciliation, notices: d.notices,
+      summary: { byCurrency: [...by.values()], requests: count((r) => r.status),
+        requestsByKind: count((r) => r.kind),
+        overdueRequests: d.requests.filter((r) => r.isOverdue && !r.closedAt).length,
+        goodwillRefundDays: cfg.goodwillRefundDays } };
+  }
+  async updateRefundRequest(id: string, status: RefundRequestStatus,
+    actionTaken?: string, refundEventId?: string | null) {
+    const r = (this.refundsDataState ??= this.seedRefunds()).requests.find((x) => x.id === id);
+    if (!r) return;
+    if (["refunded", "closed_no_refund"].includes(status) && (actionTaken ?? "").trim().length < 5)
+      throw new Error("Closing a request needs what we did, in words");
+    r.status = status;
+    if (actionTaken?.trim()) r.actionTaken = actionTaken.trim();
+    if (refundEventId) r.refundEventId = refundEventId;
+    r.handledBy = "ad1"; r.updatedAt = new Date().toISOString();
+    r.closedAt = ["refunded", "closed_no_refund"].includes(status) ? (r.closedAt ?? new Date().toISOString()) : null;
+    r.isOverdue = Boolean(r.refundDueBy && !r.closedAt && r.refundDueBy < new Date().toISOString());
+    this.log("refund_request.updated", "refund_request", id, actionTaken ?? null, undefined, status);
   }
   async accountAction(userId: string, action: string, reason: string) {
     const u = this.usersData.find((x) => x.id === userId); if (!u) return;
@@ -410,11 +848,6 @@ export class DemoRepository implements AdminRepository {
       revenuecatConnected: false,
       rules: { freePets: this.offerState.freePetLimit, remindersFree: true, recordsNeverLocked: true },
       offer: { ...this.offerState },
-      refunds: (this.refundsState ??= [
-        { id: "rf1", user: "Oliver Jones", userId: "user-3", plan: "Premium yearly", amount: "£29.99", store: "Apple", reason: "Bought twice by mistake — partner already had Premium", at: addDays(today(), -2), status: "pending" as const },
-        { id: "rf2", user: "Ciara Lynch", userId: null, plan: "Premium monthly", amount: "€4.99", store: "Google", reason: "Trial converted while the pet was rehomed", at: addDays(today(), -6), status: "pending" as const },
-        { id: "rf3", user: "Ben Walker", userId: null, plan: "Premium monthly", amount: "£4.99", store: "Apple", reason: "Duplicate charge confirmed by the store", at: addDays(today(), -30), status: "approved" as const },
-      ]),
     };
   }
   async setProductOffered(productId: string, offered: boolean) { this.subsState.offered[productId] = offered; this.log("offering.update", "store_product", productId, null, String(!offered), String(offered)); }
@@ -429,6 +862,7 @@ export class DemoRepository implements AdminRepository {
       company_name: "PawCare Ltd (placeholder)", company_address: "To be confirmed before launch",
       eu_representative: "Article 27 advice pending", free_pet_limit: "2",
       reminders_free: "true", records_never_locked: "true", min_app_version: "0.9.0",
+      ...MODERATION_FLAT_DEFAULTS,
     };
     this.contentState = {
       config: [
@@ -639,11 +1073,6 @@ export class DemoRepository implements AdminRepository {
         { surface: "Email OTP", limit: "5 codes", window: "per hour / email", enabled: true },
       ]),
       qrAlerts: this.qrAlerts(),
-      abuseReports: (this.abuseState ??= [
-        { id: "ab1", surface: "QR", target: "IP hash 9f2c…", detail: "42 scans of one tag in an hour — limiter held, owner notified, no data exposed.", at: addDays(today(), -3), severity: "medium" as const, status: "open" as const },
-        { id: "ab2", surface: "Waitlist", target: "Disposable-email cluster", detail: "17 signups from one disposable domain rejected by the gateway.", at: addDays(today(), -8), severity: "low" as const, status: "open" as const },
-        { id: "ab3", surface: "Sitter link", target: "Link sl_84…", detail: "Owner reported the link was forwarded; link revoked at their request.", at: addDays(today(), -12), severity: "medium" as const, status: "resolved" as const },
-      ]),
       blocks: [
         { id: "b1", surface: "QR", target: "IP hash 9f2c…", reason: "Scan scraping pattern", at: addDays(today(), -3), active: this.blocksState.b1 ?? true },
         { id: "b2", surface: "Sitter link", target: "Link sl_84…", reason: "Revoked at owner request", at: addDays(today(), -12), active: this.blocksState.b2 ?? true },
@@ -707,7 +1136,7 @@ export class DemoRepository implements AdminRepository {
       admins: this.adminsState,
       permissions: [
         P("See user directory (metadata)", true, false, true), P("Break-glass pet data (reason, ≤4h)", true, false, false),
-        P("Suspend / reactivate accounts", true, false, false), P("Comp Premium", true, false, false),
+        P("Account states, safety cases & appeals (trust.manage)", true, false, false), P("Comp Premium", true, false, false),
         P("Change store offering", false, false, false), P("Publish app config", false, true, false),
         P("Edit reference data", false, true, false), P("Approve clinical content (named vet)", false, true, false),
         P("Manage admins", false, false, false), P("Read the whole audit log", false, false, true),
@@ -767,10 +1196,6 @@ export class DemoRepository implements AdminRepository {
     const x = this.promosState?.find((y) => y.code === code); if (x) x.active = active;
     this.log(active ? "promo.resume" : "promo.pause", "promo", code, null);
   }
-  async updateRefund(id: string, status: "approved"|"declined") {
-    const x = this.refundsState?.find((y) => y.id === id); if (x) x.status = status;
-    this.log(`refund.${status}`, "refund", id, "Records are never deleted, whatever happens to the money");
-  }
   async checkPriceSync() {
     this.log("offering.sync_check", "store_product", "all", null);
     return "Checked just now: RevenueCat isn't connected, so there's no live sync to compare against. The prices shown are the planned launch prices (£4.99 / £29.99 / £79.99, € equivalents in Ireland) — they'll be confirmed by the stores once RevenueCat is wired up.";
@@ -799,6 +1224,5 @@ export class DemoRepository implements AdminRepository {
     this.log("campaign.create", "campaign", name, "Draft — needs a named approver before any send");
   }
   async saveRateLimits(rules: Trust["rules"]) { this.rulesState = rules.map((r) => ({ ...r })); this.log("trust.rate_limits", "gateway", "rate limits", null, undefined, rules.map((r) => `${r.surface}: ${r.limit} ${r.window}`).join(" · ")); }
-  async resolveAbuse(id: string) { const x = this.abuseState?.find((y) => y.id === id); if (x) x.status = "resolved"; this.log("trust.abuse_resolved", "abuse_report", id, null); }
   async scheduleRestoreTest(date: string) { this.restoreScheduled = date; this.log("operations.restore_test_scheduled", "backup", date, null); }
 }

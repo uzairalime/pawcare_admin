@@ -1,26 +1,51 @@
 "use client";
-// Trust & Safety: the public surfaces (QR tags, sitter links, waitlist, OTP)
-// and the gateway that stands in front of all of them. Direct anonymous
-// database access is revoked in the schema, so this page is about limits,
-// blocks and anomalies — not about patching holes.
+// Trust & Safety: the queues a person works (safety cases, appeals,
+// scheduled deletions), plus the public surfaces and the gateway in front of
+// them. Each tab loads on its own, so a moderation view that isn't applied
+// live yet can't take the rate limits down with it.
 import { repo } from "@/lib/repository";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
 import { useState } from "react";
-import { Bars, Card, Empty, Grid, Kpis, Loading, Notice, Page, Pill, QrAlertsCard, ReasonButton, Table, Toggle, fmtDate, toast, toneFor } from "@/components/ui";
+import { Bars, Card, Empty, Grid, Kpis, Loading, Notice, Page, Pill, QrAlertsCard, ReasonButton, Table, Tabs, Toggle, fmtDate, toast, toneFor } from "@/components/ui";
+import { AppealsView, DeletionsView, SafetyQueueView } from "@/components/trust-queues";
 
 const SEV: Record<string, string> = { high: "#D64545", medium: "#D9930D", low: "#1FA8A0" };
 
+type Tab = "safety" | "appeals" | "deletions" | "doors";
+
 export default function TrustPage() {
+  const [tab, setTab] = useState<Tab>("safety");
+  const { data: safety } = useQuery(qk("safety"), () => repo().safetyQueue());
+  const { data: appeals } = useQuery(qk("appeals"), () => repo().appeals());
+  const open = safety?.cases.filter((c) => !c.resolvedAt).length;
+  const overdue = appeals?.filter((a) => a.isOverdue).length ?? 0;
+  const waiting = appeals?.filter((a) => a.status === "pending").length;
+  return <Page title="Trust & Safety"
+    sub="Records are never hostage, and friction is automated while punishment isn't. Everything here is a person's decision, with a reason and an audit row.">
+    {overdue > 0 && tab !== "appeals" && <Notice tone="red">
+      <b>{overdue} appeal{overdue === 1 ? " is" : "s are"} past the five-working-day promise.</b>{" "}
+      <button className="btn small" onClick={() => setTab("appeals")}>Decide them</button></Notice>}
+    <Tabs value={tab} onChange={setTab} tabs={[
+      { key: "safety" as const, label: `Safety queue${open != null ? ` (${open} open)` : ""}` },
+      { key: "appeals" as const, label: `Appeals${waiting != null ? ` (${waiting}${overdue ? `, ${overdue} overdue` : ""})` : ""}` },
+      { key: "deletions" as const, label: "Scheduled deletions" },
+      { key: "doors" as const, label: "Public doors & limits" },
+    ]} />
+    {tab === "safety" && <SafetyQueueView />}
+    {tab === "appeals" && <AppealsView />}
+    {tab === "deletions" && <DeletionsView />}
+    {tab === "doors" && <PublicDoors />}
+  </Page>;
+}
+
+function PublicDoors() {
   const { range, label } = useRange();
   const { data, loading, error } = useQuery(qk("trust", { ...range }), () => repo().trust(range));
-
-  if (loading || error || !data) return <Page title="Trust & Safety" sub="Public links, rate limits and blocks."><Loading error={error} /></Page>;
-
+  if (loading || error || !data) return <Loading error={error} />;
   const activeBlocks = data.blocks.filter((b) => b.active).length;
-
-  return <Page title="Trust & Safety"
-    sub={`QR tags and sitter links are the only doors that open without an account, so they get watched properly. Events and anomalies follow the global range (${label}); limits and blocks are current state.`}>
+  return <>
+    <p className="muted small">QR tags and sitter links are the only doors that open without an account, so they get watched properly. Events and anomalies follow the global range ({label}); limits and blocks are current state.</p>
     <Kpis items={data.kpis} />
 
     <Grid cols={2}>
@@ -75,21 +100,9 @@ export default function TrustPage() {
         <p className="muted small" style={{ marginBottom: 0, marginTop: 10 }}>Anomalies say what happened and whether the limiter held. If one ever reads &quot;the limiter didn&apos;t hold&quot;, that&apos;s an incident, and it belongs on the Privacy page with the 72-hour clock running.</p>
       </Card>
     </Grid>
-    <Card title={`Abuse reports (${data.abuseReports.filter((x) => x.status === "open").length} open)`} accent="#D64545">
-      {data.abuseReports.length === 0 ? <Empty text="No abuse reports. The gateway is handling the noise on its own." /> :
-      <Table head={["Surface", "Target", "What happened", "When", "Severity", "Status", ""]}>
-        {data.abuseReports.map((x) => <tr key={x.id}>
-          <td><Pill tone="lilac">{x.surface}</Pill></td><td><code className="small">{x.target}</code></td>
-          <td className="small">{x.detail}</td><td>{fmtDate(x.at)}</td>
-          <td><Pill tone={toneFor(x.severity)}>{x.severity}</Pill></td>
-          <td><Pill tone={x.status === "open" ? "amber" : "green"}>{x.status}</Pill></td>
-          <td>{x.status === "open" && <button className="btn small primary" onClick={async () => { await repo().resolveAbuse(x.id); invalidate("trust"); invalidate("audit"); toast("Report resolved", "The record stays — resolving isn't deleting."); }}>Resolve</button>}</td>
-        </tr>)}
-      </Table>}
-    </Card>
     <div style={{ height: 16 }} />
     <QrAlertsCard alerts={data.qrAlerts} title="Lost-pet alerts" />
-  </Page>;
+  </>;
 }
 
 function RateLimits({ rules: initial }: { rules: { surface: string; limit: string; window: string; enabled: boolean }[] }) {

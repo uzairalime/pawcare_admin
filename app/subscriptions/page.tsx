@@ -7,13 +7,14 @@ import { useMemo, useState } from "react";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
 import { isDemoMode, repo } from "@/lib/repository";
-import type { OfferConfig, StoreProduct, Subscriber, Subscriptions } from "@/lib/types";
+import type { OfferConfig, StoreProduct, Subscriber } from "@/lib/types";
 import {
   Card, Empty, Grid, Hbars, Kpis, Loading, Modal, Notice, Page, Pill, toast,
   ReasonButton, Table, Tabs, Toggle, fmtDate,
 } from "@/components/ui";
+import { RefundsView } from "@/components/refunds";
 
-type Tab = "overview" | "products" | "subscribers" | "grants" | "price";
+type Tab = "overview" | "products" | "subscribers" | "grants" | "refunds" | "price";
 type SubStatus = Subscriber["status"];
 
 const STATUS_LABEL: Record<SubStatus, string> = {
@@ -169,6 +170,7 @@ export default function SubscriptionsPage() {
           { key: "products", label: "Store products" },
           { key: "subscribers", label: "Subscribers" },
           { key: "grants", label: "Trials, promos & comps" },
+          { key: "refunds", label: "Refunds" },
           { key: "price", label: "Price changes" },
         ]}
       />
@@ -415,7 +417,7 @@ export default function SubscriptionsPage() {
         </>
       )}
 
-      {tab === "grants" && <><div style={{ height: 16 }} /><RefundsCard refunds={data.refunds} /></>}
+      {tab === "refunds" && <RefundsView />}
       {tab === "price" && (
         <>
           <Notice tone="lilac">
@@ -614,20 +616,3 @@ function NewPromoButton() {
   </div>;
 }
 
-function RefundsCard({ refunds }: { refunds: Subscriptions["refunds"] }) {
-  return <Card title="Refund requests" accent="#D64545">
-    <Notice tone="teal"><b>Records are never deleted, whatever happens to the money.</b> Approving a refund ends Premium; the pets, medical history and photos stay, and reminders keep running on the free plan.</Notice>
-    {refunds.length === 0 ? <Empty text="No refund requests. They'll arrive through RevenueCat and the stores once those are connected." /> : (
-      <Table head={["Owner", "Plan", "Amount", "Store", "Why", "Asked", "Status", ""]}>
-        {refunds.map((r) => <tr key={r.id}>
-          <td>{r.userId ? <Link href={`/users/${r.userId}`}>{r.user}</Link> : <b>{r.user}</b>}</td>
-          <td>{r.plan}</td><td><b>{r.amount}</b></td><td>{r.store}</td><td className="small">{r.reason}</td><td>{fmtDate(r.at)}</td>
-          <td><Pill tone={r.status === "pending" ? "amber" : r.status === "approved" ? "green" : "neutral"}>{r.status}</Pill></td>
-          <td>{r.status === "pending" && <div className="row">
-            <button className="btn small primary" onClick={async () => { await repo().updateRefund(r.id, "approved"); invalidate("subscriptions"); invalidate("audit"); toast("Refund approved", "Premium ends; every record stays."); }}>Approve</button>
-            <button className="btn small" onClick={async () => { await repo().updateRefund(r.id, "declined"); invalidate("subscriptions"); invalidate("audit"); toast("Refund declined", "The owner gets a plain-English reason, not silence."); }}>Decline</button>
-          </div>}</td>
-        </tr>)}
-      </Table>)}
-  </Card>;
-}
