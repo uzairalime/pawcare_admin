@@ -34,74 +34,39 @@ export const MODERATION_DEFAULTS: ModerationConfig = {
   coolingOffDays: 14, refundDeadlineDays: 14, fromDatabase: false,
 };
 
-/** Flat config-editor keys, in editor order. The Supabase repository maps
- *  each one into config.moderation; demo mode stores them as they are. */
-export const MODERATION_CONFIG_FIELDS: {
-  flat: string; key: string; label: string; help: string;
-  choices?: [string, string][]; allowZero?: boolean;
-}[] = [
-  { flat: "moderation_suspension_default_days", key: "suspension_default_days",
-    label: "Default suspension (days)", allowZero: true,
-    help: "A suspension with no end given takes this and lifts itself. 0 means open-ended by default." },
-  { flat: "moderation_suspension_review_days", key: "suspension_review_days",
-    label: "Short review suspension (days)",
-    help: "The one-tap review period offered on the user screen while someone looks properly." },
-  { flat: "moderation_goodwill_refund_days", key: "goodwill_refund_days",
-    label: "Goodwill refund window (days)",
-    help: "We help within this many days of purchase, no questions. The stores still move the money." },
-  { flat: "moderation_finder_message_mode", key: "finder_message_mode",
-    label: "Suspicious finder messages",
-    help: "Labelling delivers the message at once with an anti-scam warning. Holding it waits for the owner to release it, and a genuine “I've found your dog” can't usually wait.",
-    choices: [["label", "label — deliver now, with a warning"], ["hold", "hold — wait for owner release"]] },
-  { flat: "moderation_owner_delete_dispute", key: "owner_delete_dispute",
-    label: "When an owner wants everything deleted",
-    help: "Transfer first runs the family offer whenever family exists, so a partner doesn't lose the vaccination history.",
-    choices: [["transfer_first", "transfer_first — offer the pet to family first"], ["owner_wins", "owner_wins — the owner's choice stands"]] },
-  { flat: "moderation_fraud_record_months", key: "fraud_record_months",
-    label: "Hashed fraud record (months)",
-    help: "Hash, reason and expiry only, and only where the reason justifies it. Never for someone who simply asked to leave." },
-  { flat: "moderation_appeal_window_months", key: "appeal_window_months",
-    label: "Time to appeal (months)", help: "From the decision, not from when they noticed it." },
-  { flat: "moderation_appeal_decision_working_days", key: "appeal_decision_working_days",
-    label: "Our appeal promise (working days)",
-    help: "The queue goes red past this. Bank holidays aren't modelled, which errs on the side of deciding sooner." },
-  { flat: "moderation_export_window_days", key: "export_window_days",
-    label: "Export after termination (days)",
-    help: "Read-only plus export for this long, then the deletion machinery takes over." },
-  { flat: "moderation_deletion_soft_days", key: "deletion_soft_days",
-    label: "Scheduled deletion delay (days)",
-    help: "Never instant. For a person's own erasure request the code caps this inside GDPR's month, whatever this says." },
-  { flat: "moderation_cooling_off_days", key: "cooling_off_days",
-    label: "Cooling-off window (days)", help: "Statutory, not a preference. Change it only if the law does." },
-  { flat: "moderation_refund_deadline_days", key: "refund_deadline_days",
-    label: "Refund due after withdrawal (days)", help: "Also statutory. A valid withdrawal carries this deadline from the moment it arrives." },
-];
+/** The twelve moderation keys, for reading moderation_config() into the
+ *  typed shape the queues use. Labels, bounds and consequence copy live in
+ *  lib/app-settings.ts with every other setting, so there's one place a
+ *  bound can change. */
+const MODERATION_KEYS = [
+  "goodwill_refund_days", "suspension_default_days", "suspension_review_days",
+  "finder_message_mode", "fraud_record_months", "owner_delete_dispute",
+  "appeal_window_months", "appeal_decision_working_days", "export_window_days",
+  "deletion_soft_days", "cooling_off_days", "refund_deadline_days",
+] as const;
 
-export function moderationFromFlat(values: Record<string, string>, fromDatabase = true): ModerationConfig {
-  const num = (flat: string, fallback: number) => {
-    const v = Number(values[flat]); return values[flat] !== undefined && values[flat] !== "" && Number.isFinite(v) ? v : fallback;
-  };
-  const d = MODERATION_DEFAULTS;
-  return {
-    goodwillRefundDays: num("moderation_goodwill_refund_days", d.goodwillRefundDays),
-    suspensionDefaultDays: num("moderation_suspension_default_days", d.suspensionDefaultDays),
-    suspensionReviewDays: num("moderation_suspension_review_days", d.suspensionReviewDays),
-    finderMessageMode: values.moderation_finder_message_mode === "hold" ? "hold" : "label",
-    fraudRecordMonths: num("moderation_fraud_record_months", d.fraudRecordMonths),
-    ownerDeleteDispute: values.moderation_owner_delete_dispute === "owner_wins" ? "owner_wins" : "transfer_first",
-    appealWindowMonths: num("moderation_appeal_window_months", d.appealWindowMonths),
-    appealDecisionWorkingDays: num("moderation_appeal_decision_working_days", d.appealDecisionWorkingDays),
-    exportWindowDays: num("moderation_export_window_days", d.exportWindowDays),
-    deletionSoftDays: num("moderation_deletion_soft_days", d.deletionSoftDays),
-    coolingOffDays: num("moderation_cooling_off_days", d.coolingOffDays),
-    refundDeadlineDays: num("moderation_refund_deadline_days", d.refundDeadlineDays),
-    fromDatabase,
-  };
-}
 export function moderationFromJson(x: Record<string, unknown>): ModerationConfig {
-  const flat: Record<string, string> = {};
-  for (const f of MODERATION_CONFIG_FIELDS) if (x[f.key] != null) flat[f.flat] = String(x[f.key]);
-  return moderationFromFlat(flat, true);
+  const d = MODERATION_DEFAULTS;
+  const num = (key: string, fallback: number) => {
+    const v = Number(x[key]);
+    return x[key] != null && x[key] !== "" && Number.isFinite(v) ? v : fallback;
+  };
+  void MODERATION_KEYS;
+  return {
+    goodwillRefundDays: num("goodwill_refund_days", d.goodwillRefundDays),
+    suspensionDefaultDays: num("suspension_default_days", d.suspensionDefaultDays),
+    suspensionReviewDays: num("suspension_review_days", d.suspensionReviewDays),
+    finderMessageMode: x.finder_message_mode === "hold" ? "hold" : "label",
+    fraudRecordMonths: num("fraud_record_months", d.fraudRecordMonths),
+    ownerDeleteDispute: x.owner_delete_dispute === "owner_wins" ? "owner_wins" : "transfer_first",
+    appealWindowMonths: num("appeal_window_months", d.appealWindowMonths),
+    appealDecisionWorkingDays: num("appeal_decision_working_days", d.appealDecisionWorkingDays),
+    exportWindowDays: num("export_window_days", d.exportWindowDays),
+    deletionSoftDays: num("deletion_soft_days", d.deletionSoftDays),
+    coolingOffDays: num("cooling_off_days", d.coolingOffDays),
+    refundDeadlineDays: num("refund_deadline_days", d.refundDeadlineDays),
+    fromDatabase: true,
+  };
 }
 
 export const STATUS_LABEL: Record<AccountStatus, string> = {
@@ -234,11 +199,3 @@ export const FLAG_LABEL: Record<string, string> = {
   chargeback_without_case: "Chargeback with no safety case",
 };
 
-export const MODERATION_FLAT_DEFAULTS: Record<string, string> = {
-  moderation_suspension_default_days: "30", moderation_suspension_review_days: "7",
-  moderation_goodwill_refund_days: "30", moderation_finder_message_mode: "label",
-  moderation_owner_delete_dispute: "transfer_first", moderation_fraud_record_months: "12",
-  moderation_appeal_window_months: "6", moderation_appeal_decision_working_days: "5",
-  moderation_export_window_days: "90", moderation_deletion_soft_days: "30",
-  moderation_cooling_off_days: "14", moderation_refund_deadline_days: "14",
-};

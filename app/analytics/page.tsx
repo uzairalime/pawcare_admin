@@ -4,12 +4,14 @@ import { Card, Empty, Funnel, Grid, Hbars, Loading, Notice, Page, Pill, Table, T
 import { qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
 import { repo } from "@/lib/repository";
+import { countryLabel } from "@/lib/global";
+import { VaccineAnalyticsCard } from "@/components/vaccine-analytics";
 
 function heatStyle(v: number): React.CSSProperties {
   const a = Math.min(1, Math.max(0.06, v / 100));
   return { background: `rgba(240,125,26,${a.toFixed(2)})`, color: a > 0.55 ? "#fff" : "var(--ink)" };
 }
-type Tab = "events" | "features" | "funnel" | "retention";
+type Tab = "events" | "features" | "vaccines" | "funnel" | "retention";
 
 export default function AnalyticsPage() {
   const { range, label } = useRange();
@@ -30,7 +32,10 @@ export default function AnalyticsPage() {
         </Notice>
         <Tabs value={tab} onChange={setTab} tabs={[
           { key: "events", label: "Event stream" }, { key: "features", label: "Feature usage" },
+          { key: "vaccines", label: "Vaccine dates" },
           { key: "funnel", label: "Funnel" }, { key: "retention", label: "Retention cohorts" }]} />
+
+        {tab === "vaccines" && <VaccineAnalyticsCard />}
 
         {tab === "events" && <>
           <Card title={`Event stream (${events.length} in this range)`} accent="#F07D1A">
@@ -73,7 +78,7 @@ export default function AnalyticsPage() {
           </Card>
           <Card title="Countries" accent="#EF7FA6">
             <p className="muted small" style={{ marginTop: 0 }}>UK and Ireland at launch. Country comes from the account, so it stays right when someone travels.</p>
-            {data.countries.length === 0 ? <Empty text="No accounts in this range." /> : <Hbars data={data.countries} />}
+            {data.countries.length === 0 ? <Empty text="No accounts in this range." /> : <Hbars data={data.countries.map((c) => ({ ...c, label: /^[A-Z]{2}$/.test(c.label) ? countryLabel(c.label) : c.label }))} />}
           </Card>
         </Grid>}
 

@@ -8,11 +8,14 @@
 import type {
   Analytics, AuditEntry, Content, DateRange, Messaging, Operations, Overview,
   PetSensitive, Privacy, ReferenceItem, Session, SettingsData, Subscriptions,
-  Support, Trust, UserDetail, AdminUserRow, UsersStats, OfferConfig, Announcement,
+  Support, Trust, UserDetail, AdminUserRow, UsersStats, Announcement,
   AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
   ModerationConfig, RefundRequestStatus, SessionRevokeOutcome, RefundsData, SafetyOutcome, SafetyQueue,
   SafetySeverity, SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput,
 } from "./types";
+import type { AppSettingsData, ConfigVersionRow, SettingsPatch } from "./app-settings";
+import type { LegalData, LegalDraftInput, LegalVersion } from "./legal";
+import type { VaccineCatalogueInput, VaccineSourceStats } from "./vaccines";
 import { DemoRepository } from "./demo/repository";
 import { SupabaseRepository } from "./supabase/repository";
 
@@ -71,22 +74,45 @@ export interface AdminRepository {
   setProductOffered(productId: string, offered: boolean): Promise<void>;
   revokeGrant(grantId: string, reason: string): Promise<void>;
   replayWebhook(eventId: string): Promise<void>;
-  saveOfferConfig(cfg: OfferConfig): Promise<void>;
   createPromo(code: string, description: string, expires: string): Promise<void>;
   setPromoActive(code: string, active: boolean): Promise<void>;
   checkPriceSync(): Promise<string>;
 
-  content(): Promise<Content>;
-  saveConfigDraft(values: Record<string, string>, note: string): Promise<void>;
-  publishConfig(version: number): Promise<void>;
-  rollbackConfig(version: number): Promise<void>; // rollback = new version, never a rewrite
-  setFeatureFlag(key: string, enabled: boolean, rollout: number): Promise<void>;
+  content(): Promise<Content>; // help articles, labelled as not in the app yet
+
+  // --- Admin-editable settings and legal documents (0013). One door for
+  // every setting: a patch of sections, merged over what's published,
+  // validated whole in SQL on draft and on publish. Unknown keys raise, so
+  // there's no way to save a control nothing reads — an SOS number, a
+  // trial length and a price all bounce off the same wall.
+  appSettings(): Promise<AppSettingsData>;
+  saveSettings(patch: SettingsPatch, note: string, publish: boolean): Promise<ConfigVersionRow>;
+  /** Publishing re-validates, so a pre-0013 draft or a stale one can still
+   *  be refused with the offending key named. */
+  publishConfig(version: number, reason?: string): Promise<void>;
+  rollbackConfig(version: number, reason: string): Promise<void>; // a new version, never a rewrite
+  /** Three kill switches only; rollout and country scope resolve in SQL. */
+  setFeatureFlag(key: string, enabled: boolean, rollout: number, countries: string[]): Promise<void>;
   saveAnnouncement(a: Omit<Announcement, "id"> & { id?: string }): Promise<void>;
-  setMaintenance(m: { enabled: boolean; message: string; minVersion: string; forceBelow: string }): Promise<void>;
+
+  legal(): Promise<LegalData>;
+  saveLegalDraft(input: LegalDraftInput): Promise<LegalVersion>;
+  /** SQL refuses without a dated solicitor check. The panel explains the
+   *  gate beforehand and doesn't try to route around it. */
+  publishLegal(versionId: string): Promise<LegalVersion>;
 
   reference(): Promise<ReferenceItem[]>;
   transitionReference(id: string, to: ReferenceItem["status"], reviewer?: string): Promise<void>;
+  /** Country rules and vaccine rows (0014); refuses a row with no source
+   *  link, and symptom guides still need a real vet review instead. */
   markReferenceChecked(id: string): Promise<void>;
+  /** Direct vaccine_catalogue write under content.write. New rows land in
+   *  draft; an approved or published row is refused in place and only saves
+   *  with demoteToDraft set, because RLS won't land it anywhere else. */
+  saveVaccineCatalogue(input: VaccineCatalogueInput): Promise<void>;
+  /** Aggregates only (admin_vaccine_source_stats): where reminder dates
+   *  came from, in range and currently. No pet or record is reachable. */
+  vaccineSourceStats(range: DateRange): Promise<VaccineSourceStats>;
 
   support(range: DateRange): Promise<Support>;
   updateTicket(id: string, patch: { status?: string; priority?: string; note?: string }): Promise<void>;

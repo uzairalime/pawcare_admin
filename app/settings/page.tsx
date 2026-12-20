@@ -2,14 +2,15 @@
 // Settings: who can get in, what they've done, what the app shows, and why
 // the walls are where they are. The audit tab has no edit or delete UI
 // because the schema has no edit or delete path — that's the point.
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { repo } from "@/lib/repository";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
-import type { AdminAccount, AdminRole, FeatureFlag, SettingsData } from "@/lib/types";
-import { Card, Empty, Grid, Loading, Modal, Notice, Page, Pill, Table, Tabs, Toggle, downloadCsv, fmtDate, toast, toneFor } from "@/components/ui";
+import type { AdminAccount, AdminRole, SettingsData } from "@/lib/types";
+import { Card, Empty, Grid, Loading, Modal, Notice, Page, Pill, Table, Tabs, downloadCsv, fmtDate, toast } from "@/components/ui";
 
-type Tab = "admins" | "audit" | "flags" | "security";
+type Tab = "admins" | "audit" | "security";
 const ROLES: { key: AdminRole; label: string; tone: string; blurb: string }[] = [
   { key: "owner", label: "Owner", tone: "orange", blurb: "Everything the panel allows, including managing admins." },
   { key: "support", label: "Support", tone: "teal", blurb: "Users, tickets, break-glass with a reason. No config, no admins." },
@@ -162,69 +163,6 @@ function AuditTab() {
   </Card>;
 }
 
-/* ------------------------------------------------------------- flags --- */
-function FlagRow({ f }: { f: FeatureFlag }) {
-  const [rollout, setRollout] = useState(f.rollout);
-  const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
-  const save = async (enabled: boolean, pct: number) => {
-    setBusy(true); setErr("");
-    try { await repo().setFeatureFlag(f.key, enabled, pct); invalidate("settings"); invalidate("content"); invalidate("audit"); }
-    catch (e) { setErr(e instanceof Error ? e.message : String(e)); setRollout(f.rollout); } finally { setBusy(false); }
-  };
-  return <tr>
-    <td><code className="small"><b>{f.key}</b></code><div className="muted small">{f.description}</div>{err && <div className="err">{err}</div>}</td>
-    <td>{f.countries.length ? f.countries.map((c) => <Pill key={c} tone="teal">{c}</Pill>) : <span className="muted small">Nowhere yet</span>}</td>
-    <td><Toggle on={f.enabled} label={f.enabled ? "On" : "Off"} onChange={(v) => { if (!busy) void save(v, v && rollout === 0 ? 100 : rollout); }} /></td>
-    <td style={{ minWidth: 190 }}>
-      <div className="row">
-        <input type="range" min={0} max={100} step={5} value={rollout} disabled={!f.enabled || busy}
-          style={{ flex: 1, padding: 0, border: 0 }} aria-label={`Rollout for ${f.key}`}
-          onChange={(e) => setRollout(Number(e.target.value))} />
-        <b className="small" style={{ minWidth: 38, textAlign: "right" }}>{rollout}%</b>
-        {rollout !== f.rollout && <button className="btn small primary" disabled={busy} onClick={() => void save(f.enabled, rollout)}>{busy ? "…" : "Apply"}</button>}
-      </div>
-    </td>
-    <td className="muted small">{fmtDate(f.updated)}</td>
-  </tr>;
-}
-
-function FlagsTab({ data }: { data: SettingsData }) {
-  return <>
-    <Card title="Feature flags" accent="#F07D1A">
-      <Table head={["Flag", "Countries", "State", "Rollout", "Updated"]}>
-        {data.flags.map((f) => <FlagRow key={`${f.key}-${f.enabled}-${f.rollout}-${f.updated}`} f={f} />)}
-      </Table>
-      <p className="muted small" style={{ marginBottom: 0 }}>Rollout is a stable hash of the user, so 50% means the same people keep the feature rather than it flickering between launches. The symptom router stays off until a named vet approves it — that&apos;s a clinical decision wearing a toggle, so treat it like one. Every flip is audited with before and after.</p>
-    </Card>
-    <div style={{ height: 16 }} />
-    <Grid cols={2}>
-      <Card title="Announcements" accent="#EF7FA6">
-        {data.announcements.length === 0 ? <Empty text="No announcements scheduled." /> :
-          data.announcements.map((a) => <div className="alert-row" key={a.id}>
-            <span className="sev" style={{ background: a.status === "live" ? "#3FA45B" : a.status === "scheduled" ? "#E8B33C" : "#E3D7C4" }} />
-            <div style={{ minWidth: 0 }}>
-              <div className="row"><b>{a.title}</b><Pill tone={toneFor(a.status)}>{a.status}</Pill>
-                {a.countries.map((c) => <Pill key={c} tone="teal">{c}</Pill>)}</div>
-              <div className="small" style={{ marginTop: 3 }}>{a.body}</div>
-              <div className="muted small">{fmtDate(a.starts)} → {fmtDate(a.ends)}</div>
-            </div>
-          </div>)}
-        <p className="muted small" style={{ marginBottom: 0, marginTop: 10 }}>In-app only, country-scoped, and they expire on their own. Announcements are written and scheduled with the rest of the app copy in Content; this is the read-only view next to the flags they usually accompany.</p>
-      </Card>
-
-      <Card title="Maintenance mode & minimum version" accent="#D64545">
-        <div className="stat-list">
-          <div><span>Maintenance mode</span><b>{data.maintenance.enabled ? "On" : "Off"}</b></div>
-          <div><span>Minimum app version</span><b>{data.maintenance.minVersion}</b></div>
-        </div>
-        {data.maintenance.enabled && <div style={{ marginTop: 12 }}><Notice tone="red"><b>Users are seeing the maintenance screen.</b>{data.maintenance.message ? ` Message: “${data.maintenance.message}”` : " No message was set, which is worth fixing before anything else."}</Notice></div>}
-        <p className="small" style={{ marginTop: 12 }}>These are read-only here, and the repository exposes no write for them yet — so this card won&apos;t pretend otherwise with a toggle that saves nothing. The right home for both is the published app config in Content (the minimum version already lives there): versioned, attributable and rollback-able, instead of a switch someone can hit at 2am with no trace.</p>
-        <p className="muted small" style={{ marginBottom: 0 }}>Before raising the minimum version, check Operations → App versions in the wild. A forced upgrade locks out the tail, and the tail includes people whose pet has a dose due tonight. Records are never locked and reminders stay free whatever this says — the database refuses a config that tries.</p>
-      </Card>
-    </Grid>
-  </>;
-}
-
 /* ---------------------------------------------------------- security --- */
 const SECURITY: { title: string; tone: string; body: string }[] = [
   { title: "Allowlist + TOTP (aal2)", tone: "#F07D1A", body: "Being an admin is a row on an allowlist, and it isn't enough on its own. Every admin call checks that the session reached aal2 — password plus a TOTP code — so a stolen password or an old session gets nothing." },
@@ -246,6 +184,11 @@ function SecurityTab({ data }: { data: SettingsData }) {
         <p className="small" style={{ margin: 0 }}>{s.body}</p>
       </Card>)}
     </Grid>
+    <Card title="None of this is a setting" accent="#F07D1A">
+      <p className="small" style={{ marginTop: 0 }}>Credentials live in Edge Function secrets, row-level security and TOTP are the walls rather than knobs on them, and the four-hour break-glass cap isn&apos;t tunable from a form. Store prices and trial length belong to Apple and Google, email-code limits belong to Supabase Auth, and there&apos;s no SOS number to configure because SOS is the owner&apos;s own clinic.</p>
+      <p className="small" style={{ marginBottom: 0 }}><Link href="/app-settings?tab=never" style={{ fontWeight: 700, color: "#B85E08" }}>App Settings → Not settings</Link> explains each one where you&apos;d otherwise go looking for a box.</p>
+    </Card>
+    <div style={{ height: 16 }} />
     <Card title="The honest caveat" accent="#8A7B6B">
       <p className="small" style={{ margin: 0 }}>All of this is enforced in the tested schema and covered by the local Postgres test suite — owner, family, stranger and anon. What it hasn&apos;t had yet is a live Supabase project to prove it against: OTP, uploads, cron and push are still unproven end to end. Treat this page as the design that passed its tests, not as a claim about a production system that doesn&apos;t exist yet.</p>
     </Card>
@@ -256,18 +199,17 @@ export default function SettingsPage() {
   const [tab, setTab] = useState<Tab>("admins");
   const { data, loading, error } = useQuery(qk("settings"), () => repo().settings());
 
-  return <Page title="Settings"
-    sub="Who can get in, what they've done, what the app shows, and why the walls are where they are.">
+  return <Page title="Settings & Roles"
+    sub="Who can get in, what they've done, and why the walls are where they are. What the app itself does — limits, maintenance, reminders, kill switches — lives in App Settings, so there's one place to change each thing."
+    actions={<Link className="btn small" href="/app-settings">App Settings →</Link>}>
     <Tabs<Tab> value={tab} onChange={setTab} tabs={[
       { key: "admins", label: "Admins & roles" },
       { key: "audit", label: "Audit log" },
-      { key: "flags", label: "Feature flags & announcements" },
       { key: "security", label: "Security" },
     ]} />
     {tab === "audit" ? <AuditTab />
       : loading || error || !data ? <Loading error={error} />
       : tab === "admins" ? <AdminsTab data={data} />
-      : tab === "flags" ? <FlagsTab data={data} />
       : <SecurityTab data={data} />}
   </Page>;
 }

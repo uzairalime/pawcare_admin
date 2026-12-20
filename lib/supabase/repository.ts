@@ -13,8 +13,19 @@
 // directions, so screens never have to know.
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { AdminRepository } from "../repository";
-import { MODERATION_CONFIG_FIELDS, MODERATION_DEFAULTS, MODERATION_FLAT_DEFAULTS, moderationFromJson } from "../moderation";
-import type { Announcement, DateRange, OfferConfig, PetSensitive, QrAlert, ReferenceItem, Session, Trust, AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
+import { MODERATION_DEFAULTS, moderationFromJson } from "../moderation";
+import {
+  KILL_SWITCHES, RATE_SURFACES, checkAnnouncement, checkKillSwitch, checkRateLimits,
+  hasPlaceholder, normalizeConfig,
+  type ConfigVersionRow, type SettingsPatch,
+} from "../app-settings";
+import type { LegalData, LegalDocument, LegalDraftInput, LegalKey, LegalVersion } from "../legal";
+import {
+  emptyStatsBucket, isMissingStatsFunction, isStaleCheckedOn, normaliseDateSource,
+  validateVaccineCatalogue, vaccineStatsFromJson,
+  type VaccineCatalogueInput, type VaccineKind,
+} from "../vaccines";
+import type { Announcement, AuditEntry, DateRange, PetSensitive, QrAlert, ReferenceItem, Session, Trust, AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
   ModerationConfig, RefundRequestStatus, RefundsData, SafetyOutcome, SafetyQueue, SafetySeverity,
   SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput, SessionRevokeOutcome } from "../types";
 
@@ -24,23 +35,6 @@ const n = (v: unknown) => Number(v ?? 0);
 const day = (v: unknown) => s(v).slice(0, 10);
 const obj = (v: unknown): Row => (v && typeof v === "object" && !Array.isArray(v) ? (v as Row) : {});
 const inRange = (at: unknown, r: DateRange) => day(at) >= r.start && day(at) < r.end;
-
-/** Config keys the Content screen edits flat, and where they really live. */
-const CONFIG_KEYS: Record<string, [string, string]> = {
-  support_email: ["contact", "support_email"], support_hours: ["contact", "support_hours"],
-  privacy_email: ["contact", "privacy_email"], website: ["contact", "website"],
-  company_name: ["contact", "company_name"], company_address: ["contact", "company_address"],
-  privacy_url: ["legal", "privacy_url"], terms_url: ["legal", "terms_url"],
-  privacy_version: ["legal", "privacy_version"], terms_version: ["legal", "terms_version"],
-  eu_representative: ["legal", "eu_representative"],
-  free_pet_limit: ["paywall", "free_pet_limit"], trial_days: ["paywall", "trial_days"],
-  reminders_free: ["paywall", "reminders_free"], records_never_locked: ["paywall", "records_never_locked"],
-  planned_prices_note: ["paywall", "planned_prices_note"],
-  min_app_version: ["app", "min_supported_version"],
-  // The moderation object, edited in the same draft-and-publish flow. 0007's
-  // admin_save_config_draft merges and validates it, so a draft can't drop it.
-  ...Object.fromEntries(MODERATION_CONFIG_FIELDS.map((f) => [f.flat, ["moderation", f.key]])),
-};
 
 export class SupabaseRepository implements AdminRepository {
   readonly mode = "supabase" as const;
@@ -164,8 +158,9 @@ export class SupabaseRepository implements AdminRepository {
         revenue: null, revenueNote: "RevenueCat isn't connected, so live revenue isn't estimated" },
       activeBy: { daily: series(daily), weekly: series(weekly), monthly: series(monthly) },
       countries: Object.entries(obj(o.signups_by_country)).map(([label, value]) => ({ label, value: n(value) })),
-      waitlist: { total: n(cur.waitlist), gb: wait.filter((w) => s(w.country_code) === "GB").length,
-        ie: wait.filter((w) => s(w.country_code) === "IE").length },
+      waitlist: { total: n(cur.waitlist), byCountry: [...new Set(wait.map((w) => s(w.country_code) || "—"))]
+        .map((code) => ({ label: code, value: wait.filter((w) => (s(w.country_code) || "—") === code).length }))
+        .sort((a, b) => b.value - a.value) },
     };
   }
   async analytics(range: DateRange) {
@@ -299,6 +294,19 @@ export class SupabaseRepository implements AdminRepository {
         education: [s(doctor.education_degree), s(doctor.education_university)].filter(Boolean).join(", "),
         experience: doctor.experience_years == null ? "" : `${n(doctor.experience_years)} years` } : null,
       documents: ((x.documents as Row[]) ?? []).map((d) => ({ name: s(d.title), kind: s(d.category), uploaded: day(d.created_at) })),
+      // to_jsonb carries the 0014 fields along on its own. Read-only, and
+      // only ever inside this grant — admins curate the catalogue, owners
+      // own the records, and no write path for these rows exists here.
+      vaccines: ((x.vaccines as Row[]) ?? []).map((v) => ({
+        name: s(v.name), kind: s(v.kind, "vaccine"),
+        dateGiven: v.date_given ? day(v.date_given) : null,
+        nextDue: v.next_due ? day(v.next_due) : null,
+        source: normaliseDateSource(v.next_due_source, Boolean(v.next_due)),
+        cardAttached: Boolean(v.document_id), fromCatalogue: Boolean(v.catalogue_id),
+        superseded: Boolean(v.superseded_by_id),
+        coversText: (v.covers_text as string) ?? null,
+        sourceUrl: (v.next_due_source_url as string) ?? null,
+      })),
       photos: ((x.photos as Row[]) ?? []).length,
       notes: [s(pet.markings), pet.passport_number ? "Passport on file" : ""].filter(Boolean).join(" · "),
     };
@@ -651,10 +659,14 @@ export class SupabaseRepository implements AdminRepository {
       revenuecatConnected: Boolean(process.env.NEXT_PUBLIC_REVENUECAT_PROJECT_ID),
       rules: { freePets: n(pay.free_pet_limit) || 2, remindersFree: pay.reminders_free !== false,
         recordsNeverLocked: pay.records_never_locked !== false },
-      offer: { trialDays: n(pay.trial_days), freePetLimit: n(pay.free_pet_limit) || 2,
-        paywallHeadline: s(pay.headline, "PawCare Premium, for the whole household"),
-        paywallSub: s(pay.sub_copy, "Reminders stay free. Your records are never locked."),
-        showLifetime: pay.show_lifetime !== false, annualBestValue: pay.annual_best_value !== false },
+      // Display only, from the published config. Trial length and prices
+      // aren't read here because the stores own them; trial_days still sits
+      // in old config versions and admin_save_settings() refuses it.
+      offer: (() => { const c = normalizeConfig(config).paywall; return {
+        freePetLimit: c.free_pet_limit, freeOtherPeopleLimit: c.free_other_people_limit,
+        premiumStoreLive: c.premium_store_live, paywallHeadline: c.headline,
+        paywallSub: c.sub_copy, showLifetime: c.show_lifetime,
+        annualBestValue: c.annual_best_value }; })(),
     };
   }
   async setProductOffered(id: string, offered: boolean) {
@@ -670,7 +682,6 @@ export class SupabaseRepository implements AdminRepository {
   async extendTrial(userId: string, days: number, reason: string) {
     await this.rpc("admin_grant_entitlement", { p_user_id: userId, p_source: "trial_extension", p_reason: reason, p_days: days });
   }
-  async saveOfferConfig(cfg: OfferConfig) { await this.rpc("admin_save_offer_config", { p_config: cfg }); }
   async createPromo(): Promise<void> {
     throw new Error("Promo codes don't exist yet, on purpose: nothing in the app can redeem one. Decide what they're for first (docs/admin-backend-gaps.md). Comp Premium from the user screen works today.");
   }
@@ -681,75 +692,161 @@ export class SupabaseRepository implements AdminRepository {
       : "RevenueCat isn't connected, so there's no live sync to compare against. Prices shown are planned, not store-confirmed.";
   }
 
-  // --- Content, config, reference ------------------------------------------------
+  // --- Help, settings, legal, reference --------------------------------------
   async content() {
-    const [cfg, flags, ann, help, copy] = await Promise.all([
-      this.from("app_config_versions"), this.from("feature_flags"), this.from("announcements"),
-      this.from("help_articles").catch(() => []), this.from("content_strings").catch(() => []),
+    const help = await this.from("help_articles").catch(() => []);
+    return { helpArticles: help.map((h) => ({ id: s(h.id), title: s(h.title),
+      locale: s(h.locale), status: s(h.status), updated: day(h.updated_at) })) };
+  }
+
+  /** Audit rows for one family of actions, newest first. The log is
+   *  append-only and permission-checked, so a role that can't read it gets
+   *  an honest note instead of an empty screen pretending nothing happened. */
+  private async auditFor(actions: string[]): Promise<{ audit: AuditEntry[]; note: string | null }> {
+    const { data, error } = await this.db.from("audit_log").select("*")
+      .in("action", actions).order("created_at", { ascending: false }).limit(120);
+    if (error) return { audit: [], note: `The audit log isn't readable with this role (${error.message}). The entries still exist; an owner or read-only admin can see them.` };
+    return { note: null, audit: ((data ?? []) as Row[]).map((a) => ({
+      id: s(a.id), at: s(a.created_at),
+      actor: s(a.actor_email) || s(a.actor_admin_id).slice(0, 8) || "system",
+      action: s(a.action), targetType: s(a.target_type), target: s(a.target_id),
+      reason: (a.reason as string) ?? null,
+      before: a.before ? JSON.stringify(a.before) : undefined,
+      after: a.after ? JSON.stringify(a.after) : undefined })) };
+  }
+  private configRow(v: Row, names: Map<string, string>): ConfigVersionRow {
+    return { version: n(v.version), status: s(v.status) as ConfigVersionRow["status"],
+      createdAt: s(v.created_at), publishedAt: v.published_at ? s(v.published_at) : null,
+      createdBy: names.get(s(v.created_by)) ?? (s(v.created_by).slice(0, 8) || "seed"),
+      note: s(v.change_note),
+      rolledBackFrom: v.rolled_back_from == null ? null : n(v.rolled_back_from),
+      config: normalizeConfig(v.config),
+      // Judged on the stored JSON, not the normalised view: publish
+      // re-validates what's stored, placeholders and all.
+      placeholder: hasPlaceholder(v.config) };
+  }
+  private async adminNames(): Promise<Map<string, string>> {
+    const admins = await this.from("admin_users").catch(() => []);
+    return new Map(admins.map((a) => [s(a.user_id), s(a.email) || s(a.display_name)]));
+  }
+  private announcementRow(a: Row): Announcement {
+    return { id: s(a.id), title: s(a.title), body: s(a.body),
+      severity: (s(a.severity, "info")) as Announcement["severity"],
+      countries: (a.country_codes as string[]) ?? [],
+      minAppVersion: a.min_app_version ? s(a.min_app_version) : null,
+      maxAppVersion: a.max_app_version ? s(a.max_app_version) : null,
+      linkUrl: a.link_url ? s(a.link_url) : null,
+      starts: day(a.starts_at), ends: a.ends_at ? day(a.ends_at) : "",
+      status: s(a.status, "draft") as Announcement["status"] };
+  }
+
+  async appSettings() {
+    const [cfg, flags, ann, names, log] = await Promise.all([
+      this.from("app_config_versions"), this.from("feature_flags"),
+      this.from("announcements"), this.adminNames(),
+      this.auditFor(["config.draft_saved", "config.published", "config.rollback_created",
+        "feature_flag.set", "trust.rate_limits_saved"]),
     ]);
-    const published = cfg.find((r) => s(r.status) === "published");
-    const app = obj(obj(published?.config).app);
-    const byKey = new Map<string, { key: string; en: string; de: string | null }>();
-    for (const c of copy) {
-      const row = byKey.get(s(c.key)) ?? { key: s(c.key), en: "", de: null };
-      if (s(c.locale).startsWith("de")) row.de = s(c.value); else row.en = s(c.value);
-      byKey.set(s(c.key), row);
-    }
+    const known = KILL_SWITCHES.map((k) => k.key);
     return {
-      config: cfg.sort((a, b) => n(b.version) - n(a.version)).map((v) => ({ version: n(v.version), status: s(v.status) as never,
-        createdAt: day(v.created_at), createdBy: s(v.created_by).slice(0, 8) || "seed", note: s(v.change_note),
-        values: Object.fromEntries(Object.entries(CONFIG_KEYS).map(([flat, [section, key]]) => {
-          const value = obj(obj(v.config)[section])[key];
-          // Versions published before 0007 have no moderation object. The
-          // database merges defaults when it reads, so the editor shows the
-          // same defaults rather than twelve blank boxes that would save as nulls.
-          return [flat, value == null ? (MODERATION_FLAT_DEFAULTS[flat] ?? "") : String(value)];
-        })) })),
-      helpArticles: help.map((h) => ({ id: s(h.id), title: s(h.title), locale: s(h.locale), status: s(h.status), updated: day(h.updated_at) })),
-      copyKeys: [...byKey.values()],
-      announcements: ann.map((a) => ({ id: s(a.id), title: s(a.title), body: s(a.body), countries: (a.country_codes as string[]) ?? [],
-        starts: day(a.starts_at), ends: day(a.ends_at),
-        status: (s(a.status) === "published" ? "live" : s(a.status) === "archived" ? "ended" : s(a.status, "draft")) as never })),
-      flags: flags.map((f) => ({ key: s(f.key), description: s(f.description), enabled: Boolean(f.enabled), rollout: n(f.rollout_percent),
-        countries: (f.country_codes as string[]) ?? [], updated: day(f.updated_at) })),
-      maintenance: { enabled: Boolean(app.maintenance_mode), message: s(app.maintenance_message),
-        minVersion: s(app.min_supported_version), forceBelow: s(app.force_update_below) },
+      versions: cfg.map((v) => this.configRow(v, names)).sort((a, b) => b.version - a.version),
+      // Only the switches a trigger reads. Anything else in the table would
+      // be a toggle wired to nothing, so it's named rather than shown.
+      flags: KILL_SWITCHES.map((k) => {
+        const f = flags.find((x) => s(x.key) === k.key);
+        return { key: k.key, description: f ? s(f.description) : k.description,
+          enabled: f ? Boolean(f.enabled) : true,
+          rollout: f ? n(f.rollout_percent) : 100,
+          countries: (f?.country_codes as string[]) ?? [],
+          updated: f ? day(f.updated_at) : "" };
+      }),
+      ignoredFlagKeys: flags.map((f) => s(f.key)).filter((k) => !known.includes(k)),
+      announcements: ann.map((a) => this.announcementRow(a))
+        .sort((a, b) => b.starts.localeCompare(a.starts)),
+      audit: log.audit, auditNote: log.note,
     };
   }
-  async saveConfigDraft(values: Record<string, string>, note: string) {
-    // Start from what's published so keys this form doesn't show (launch
-    // countries, offer copy, maintenance) survive the draft untouched.
-    const config = JSON.parse(JSON.stringify(await this.publishedConfig())) as Record<string, Row>;
-    for (const [flat, [section, key]] of Object.entries(CONFIG_KEYS)) {
-      if (!(flat in values)) continue;
-      config[section] = config[section] ?? {};
-      const raw = values[flat].trim();
-      const before = config[section][key];
-      config[section][key] = raw === "" ? null
-        : typeof before === "boolean" || ["reminders_free", "records_never_locked"].includes(key) ? raw === "true"
-        : typeof before === "number" || ["free_pet_limit", "trial_days"].includes(key)
-          || (section === "moderation" && !["finder_message_mode", "owner_delete_dispute"].includes(key)) ? Number(raw)
-        : raw;
-    }
-    await this.rpc("admin_save_config_draft", { p_config: config, p_change_note: note });
+  async saveSettings(patch: SettingsPatch, note: string, publish: boolean) {
+    // SQL merges this over what's published and validates the whole config,
+    // so a screen can't drop keys it doesn't show.
+    const row = await this.rpc<Row>("admin_save_settings",
+      { p_patch: patch, p_change_note: note, p_publish: publish });
+    return this.configRow(row, await this.adminNames());
   }
-  async publishConfig(version: number) { await this.rpc("admin_publish_config", { p_version: version }); }
-  async rollbackConfig(version: number) { await this.rpc("admin_rollback_config", { p_to_version: version, p_reason: "Admin rollback from the panel" }); }
-  async setFeatureFlag(key: string, enabled: boolean, rollout: number) {
-    const c = await this.content(); const f = c.flags.find((x) => x.key === key);
-    await this.rpc("admin_set_feature_flag", { p_key: key, p_description: f?.description ?? key, p_enabled: enabled, p_rollout_percent: rollout, p_country_codes: f?.countries ?? [] });
+  async publishConfig(version: number, reason?: string) {
+    await this.rpc("admin_publish_config", { p_version: version, p_reason: reason ?? null });
+  }
+  async rollbackConfig(version: number, reason: string) {
+    await this.rpc("admin_rollback_config", { p_to_version: version, p_reason: reason });
+  }
+  async setFeatureFlag(key: string, enabled: boolean, rollout: number, countries: string[]) {
+    checkKillSwitch(key, rollout, countries);
+    await this.rpc("admin_set_feature_flag", { p_key: key,
+      p_description: KILL_SWITCHES.find((k) => k.key === key)!.description,
+      p_enabled: enabled, p_rollout_percent: rollout, p_country_codes: countries,
+      p_min_app_version: null });
   }
   async saveAnnouncement(a: Omit<Announcement, "id"> & { id?: string }) {
-    const status = a.status === "live" ? "published" : a.status === "ended" ? "archived" : a.status;
-    const row = { title: a.title, body: a.body, country_codes: a.countries,
-      starts_at: a.starts + "T00:00:00Z", ends_at: a.ends + "T23:59:59Z", status, created_by: await this.me() };
-    const { error } = a.id ? await this.db.from("announcements").update(row).eq("id", a.id)
-      : await this.db.from("announcements").insert(row);
+    checkAnnouncement(a);
+    const row: Row = { title: a.title.trim(), body: a.body.trim(), severity: a.severity,
+      country_codes: a.countries, min_app_version: a.minAppVersion || null,
+      max_app_version: a.maxAppVersion || null, link_url: a.linkUrl || null,
+      starts_at: a.starts + "T00:00:00Z",
+      ends_at: a.ends ? a.ends + "T23:59:59Z" : null, status: a.status };
+    const { error } = a.id
+      ? await this.db.from("announcements").update(row).eq("id", a.id)
+      : await this.db.from("announcements").insert({ ...row, created_by: await this.me() });
     if (error) throw new Error(error.message);
   }
-  async setMaintenance(m: { enabled: boolean; message: string; minVersion: string; forceBelow: string }) {
-    await this.rpc("admin_set_maintenance", { p_enabled: m.enabled, p_message: m.message, p_min_version: m.minVersion, p_force_below: m.forceBelow });
+
+  // --- Legal documents ---------------------------------------------------------
+  private legalRow(v: Row, names: Map<string, string>): LegalVersion {
+    return { id: s(v.id), documentKey: s(v.document_key) as LegalKey,
+      version: n(v.version), versionLabel: s(v.version_label),
+      status: s(v.status) as LegalVersion["status"],
+      bodyMarkdown: s(v.body_markdown),
+      summaryOfChanges: v.summary_of_changes ? s(v.summary_of_changes) : null,
+      isMaterial: Boolean(v.is_material), solicitorChecked: Boolean(v.solicitor_checked),
+      solicitorCheckedOn: v.solicitor_checked_on ? day(v.solicitor_checked_on) : null,
+      createdAt: s(v.created_at), updatedAt: s(v.updated_at),
+      publishedAt: v.published_at ? s(v.published_at) : null,
+      createdBy: names.get(s(v.created_by)) ?? (s(v.created_by).slice(0, 8) || "seed") };
   }
+  async legal(): Promise<LegalData> {
+    const [docs, versions, summary, names, log] = await Promise.all([
+      this.from("legal_documents"), this.from("legal_document_versions"),
+      this.from("admin_legal_summary").catch(() => []), this.adminNames(),
+      this.auditFor(["legal.draft_saved", "legal.published"]),
+    ]);
+    const documents: LegalDocument[] = docs
+      .sort((a, b) => n(a.sort_order) - n(b.sort_order))
+      .map((d) => {
+        const sum = summary.find((x) => s(x.key) === s(d.key));
+        return { key: s(d.key) as LegalKey, title: s(d.title),
+          requiresAcceptance: Boolean(d.requires_acceptance), sortOrder: n(d.sort_order),
+          versions: versions.filter((v) => s(v.document_key) === s(d.key))
+            .map((v) => this.legalRow(v, names)).sort((a, b) => b.version - a.version),
+          // admin_legal_summary gives counts without opening who accepted
+          // what to anybody who doesn't need it.
+          acceptedCurrent: n(sum?.accepted_current), acceptedEver: n(sum?.accepted_ever) };
+      });
+    return { documents, audit: log.audit, auditNote: log.note };
+  }
+  async saveLegalDraft(input: LegalDraftInput) {
+    const row = await this.rpc<Row>("admin_save_legal_draft", {
+      p_document_key: input.documentKey, p_version_label: input.versionLabel,
+      p_body_markdown: input.bodyMarkdown,
+      p_summary_of_changes: input.summaryOfChanges,
+      p_is_material: input.isMaterial, p_solicitor_checked: input.solicitorChecked,
+      p_solicitor_checked_on: input.solicitorChecked ? input.solicitorCheckedOn : null,
+      p_version_id: input.versionId });
+    return this.legalRow(row, await this.adminNames());
+  }
+  async publishLegal(versionId: string) {
+    const row = await this.rpc<Row>("admin_publish_legal", { p_version_id: versionId });
+    return this.legalRow(row, await this.adminNames());
+  }
+
   async reference(): Promise<ReferenceItem[]> {
     const [rules, vacc, guides, reviews] = await Promise.all([
       this.from("country_rules").catch(() => []), this.from("vaccine_catalogue").catch(() => []),
@@ -759,17 +856,44 @@ export class SupabaseRepository implements AdminRepository {
       .sort((a, b) => s(b.created_at).localeCompare(s(a.created_at)))
       .map((r) => ({ at: day(r.created_at), by: s(r.reviewer_name) || s(r.reviewer_admin_id).slice(0, 8),
         action: s(r.notes) || `${s(r.from_status)} → ${s(r.to_status)}` }));
-    const stale = (checked: string) => Boolean(checked) && Date.now() - Date.parse(checked) > 180 * 86400000;
+    const stale = isStaleCheckedOn;
+    // The vet who last approved or published a row, from the reviews the
+    // transition RPC writes. Catalogue rows seeded as published have none,
+    // and the panel shows that gap instead of inventing a reviewer.
+    const reviewer = (id: string): string | null => {
+      const latest = reviews
+        .filter((r) => s(r.entity_id) === id && s(r.reviewer_name).trim()
+          && ["approved", "published"].includes(s(r.to_status)))
+        .sort((a, b) => s(b.created_at).localeCompare(s(a.created_at)))[0];
+      return latest ? s(latest.reviewer_name) : null;
+    };
     const status = (r: Row) => (s(r.review_status, "draft") === "retired" ? "draft" : s(r.review_status, "draft")) as never;
     return [
       ...rules.map((r): ReferenceItem => ({ id: s(r.id), kind: "country_rule",
         title: s(r.title) || s(r.rule_key), country: s(r.country_code), status: status(r),
-        source: s(r.source_url), checkedOn: day(r.checked_on), reviewer: null,
+        source: s(r.source_url), sourceUrl: s(r.source_url) || null,
+        checkedOn: day(r.checked_on), reviewer: reviewer(s(r.id)),
         clinical: false, stale: stale(day(r.checked_on)), history: history(s(r.id)) })),
+      // Real source and checked date at last (0014). Before that migration
+      // this column showed the booklet name and updated_at, which looked
+      // like provenance and wasn't; rows nobody has checked now arrive
+      // empty and the panel pills them as such.
       ...vacc.map((r): ReferenceItem => ({ id: s(r.id), kind: "vaccine",
-        title: s(r.plain_name) || s(r.local_name), country: s(r.country_code), status: status(r),
-        source: s(r.local_name), checkedOn: day(r.updated_at), reviewer: null,
-        clinical: true, stale: false, history: history(s(r.id)) })),
+        title: s(r.local_name) || s(r.plain_name), country: s(r.country_code), status: status(r),
+        source: s(r.source_name), sourceUrl: (r.source_url as string) ?? null,
+        checkedOn: r.checked_on ? day(r.checked_on) : "", reviewer: reviewer(s(r.id)),
+        clinical: true, stale: stale(r.checked_on ? day(r.checked_on) : null),
+        history: history(s(r.id)),
+        vaccine: {
+          species: s(r.species) === "cat" ? "cat" : "dog",
+          localName: s(r.local_name), plainName: s(r.plain_name),
+          vaccineKind: (s(r.kind, "vaccine") as VaccineKind),
+          typicalIntervalMonths: r.typical_interval_months == null ? null : n(r.typical_interval_months),
+          travelOnly: Boolean(r.travel_only), sortOrder: n(r.sort_order),
+          sourceName: (r.source_name as string) ?? null,
+          sourceUrl: (r.source_url as string) ?? null,
+          checkedOn: r.checked_on ? day(r.checked_on) : null,
+        } })),
       ...guides.map((r): ReferenceItem => ({ id: s(r.id), kind: "symptom_guide",
         title: s(r.title), country: "GB/IE", status: status(r), source: s(r.slug),
         checkedOn: day(r.reviewed_on ?? r.updated_at), reviewer: (r.reviewed_by as string) ?? null,
@@ -782,6 +906,71 @@ export class SupabaseRepository implements AdminRepository {
     await this.rpc("admin_transition_reference", { p_entity_type: kind, p_entity_id: id, p_to_status: to, p_reviewer_name: reviewer ?? null });
   }
   async markReferenceChecked(id: string) { await this.rpc("admin_mark_reference_checked", { p_entity_id: id }); }
+
+  /**
+   * A direct table write, because that's the door the schema built:
+   * content.write insert/update policies plus the audit trigger, no RPC in
+   * between. The update policy only lets a row land in draft or in_review,
+   * so editing an approved or published row demotes it in the same update —
+   * and only when the editor explicitly confirmed that, never quietly. A
+   * retired row (which the panel lists as a draft) comes back as a real
+   * draft, which is safe: drafts aren't visible to owners either way.
+   */
+  async saveVaccineCatalogue(raw: VaccineCatalogueInput) {
+    const input = validateVaccineCatalogue(raw, new Date().toISOString().slice(0, 10));
+    let landing: string = "draft";
+    if (input.id) {
+      const { data, error } = await this.db.from("vaccine_catalogue")
+        .select("id, review_status").eq("id", input.id).maybeSingle();
+      if (error) throw new Error(`vaccine_catalogue: ${error.message}`);
+      if (!data) throw new Error("That catalogue row doesn't exist any more — refresh the page and try again.");
+      const before = s((data as Row).review_status, "draft");
+      if ((before === "published" || before === "approved") && !input.demoteToDraft)
+        throw new Error(before === "published"
+          ? "A published row can't be edited in place — the database only lets an editor leave a row in draft or in review. Confirm the demotion, or re-check the source instead."
+          : "An approved row can't be edited in place. Confirm dropping the approval first.");
+      landing = before === "in_review" ? "in_review" : "draft";
+    }
+    const row = {
+      country_code: input.country, species: input.species,
+      local_name: input.localName, plain_name: input.plainName, kind: input.vaccineKind,
+      typical_interval_months: input.typicalIntervalMonths,
+      travel_only: input.travelOnly, sort_order: input.sortOrder,
+      source_name: input.sourceName, source_url: input.sourceUrl,
+      checked_on: input.checkedOn, review_status: landing,
+    };
+    const query = input.id
+      ? this.db.from("vaccine_catalogue").update(row).eq("id", input.id)
+      : this.db.from("vaccine_catalogue").insert(row);
+    const { data, error } = await query.select("id");
+    if (error) {
+      if (error.code === "23505" || /duplicate key|unique/i.test(error.message))
+        throw new Error(`There's already a ${input.country} ${input.species} row called “${input.localName}”. Edit that one instead of making a second.`);
+      if (/source_name|source_url|checked_on/.test(error.message) && /column|schema cache/i.test(error.message))
+        throw new Error("The catalogue source columns aren't live yet (migration 0014), so this save can't land. Nothing was changed — try again once it's applied.");
+      if (error.code === "42501" || /row-level security/i.test(error.message))
+        throw new Error("The database refused this write: catalogue editing needs the content.write permission with a verified authenticator, and a row can only be left in draft or in review.");
+      throw new Error(`vaccine_catalogue: ${error.message}`);
+    }
+    if (!data?.length)
+      throw new Error("The database didn't change any row — your role may not hold content.write, or the row moved under you. Refresh and look again before retrying.");
+  }
+
+  /** Aggregates only; a missing function costs the card, not the page. */
+  async vaccineSourceStats(range: DateRange) {
+    try {
+      return vaccineStatsFromJson(await this.rpc("admin_vaccine_source_stats", this.range(range)));
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (!isMissingStatsFunction(message)) throw e;
+      return {
+        available: false,
+        unavailableReason: "admin_vaccine_source_stats isn't live in the database yet (migration 0014), so there's nothing honest to show here. The rest of Analytics is unaffected, and this card fills itself in once the migration lands.",
+        created: emptyStatsBucket(), current: emptyStatsBucket(),
+        currentTotal: 0, currentSuperseded: 0,
+      };
+    }
+  }
 
   // --- Support, messaging, privacy, trust ------------------------------------------
   private qrAlerts(rows: Row[]): QrAlert[] {
@@ -918,9 +1107,14 @@ export class SupabaseRepository implements AdminRepository {
         { key: "scans", label: "QR scans", value: n(stats.qr_scans), previous: null, format: "int" as const },
         { key: "blocks", label: "Active blocks", value: n(stats.current_blocks), previous: null, format: "int" as const }],
       events: [...byDay.values()].sort((a, b) => a.label.localeCompare(b.label)),
-      rules: rules.sort((a, b) => s(a.surface).localeCompare(s(b.surface)))
-        .map((r) => ({ surface: s(r.surface), limit: `${n(r.max_requests)} requests`,
-          window: `${n(r.window_seconds)} seconds`, enabled: Boolean(r.is_enabled) })),
+      // otp stays in the table and out of the panel: Supabase Auth owns
+      // email codes, nothing reads that row, and a save carrying it gets
+      // refused. Order follows the gateway surfaces, not the alphabet.
+      rules: Object.keys(RATE_SURFACES).flatMap((surface) => {
+        const r = rules.find((x) => s(x.surface) === surface);
+        return r ? [{ surface, maxRequests: n(r.max_requests),
+          windowSeconds: n(r.window_seconds), enabled: Boolean(r.is_enabled) }] : [];
+      }),
       blocks: blocks.map((b) => ({ id: s(b.id), surface: s(b.surface), target: s(b.subject_hash).slice(0, 16),
         reason: s(b.reason), at: day(b.created_at),
         active: !b.revoked_at && (!b.expires_at || s(b.expires_at) > new Date().toISOString()) })),
@@ -935,17 +1129,10 @@ export class SupabaseRepository implements AdminRepository {
     if (error) throw new Error(error.message);
   }
   async saveRateLimits(rules: Trust["rules"]) {
-    // The form edits text; the RPC wants numbers and refuses anything else,
-    // because guessing at a window could quietly change the real one.
-    const seconds = (text: string) => {
-      const m = text.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(s|sec|seconds?|m|min|minutes?|h|hours?|d|days?)?$/);
-      if (!m) throw new Error(`"${text}" isn't a window I can store — try "60 seconds", "15 minutes" or "1 hour".`);
-      const unit = m[2] ?? "seconds";
-      const factor = unit.startsWith("d") ? 86400 : unit.startsWith("h") ? 3600 : unit.startsWith("m") ? 60 : 1;
-      return Math.round(Number(m[1]) * factor);
-    };
+    checkRateLimits(rules);
     await this.rpc("admin_save_rate_limits", { p_rules: rules.map((r) => ({
-      surface: r.surface, limit: r.limit, window_seconds: seconds(r.window), is_enabled: r.enabled })) });
+      surface: r.surface, max_requests: r.maxRequests,
+      window_seconds: r.windowSeconds, is_enabled: r.enabled })) });
   }
 
   // --- Operations, audit, settings ---------------------------------------------------
@@ -1004,8 +1191,8 @@ export class SupabaseRepository implements AdminRepository {
         after: a.after ? JSON.stringify(a.after) : undefined }));
   }
   async settings() {
-    const [admins, perms, c] = await Promise.all([
-      this.from("admin_users"), this.from("admin_role_permissions").catch(() => []), this.content()]);
+    const [admins, perms] = await Promise.all([
+      this.from("admin_users"), this.from("admin_role_permissions").catch(() => [])]);
     const names = [...new Set(perms.map((p) => s(p.permission)))].sort();
     return { admins: admins.map((a) => ({ id: s(a.user_id), email: s(a.email), name: s(a.display_name) || s(a.email),
         role: s(a.role) as never, active: Boolean(a.is_active), mfa: Boolean(a.mfa_enrolled_at),
@@ -1015,8 +1202,6 @@ export class SupabaseRepository implements AdminRepository {
         support: perms.some((p) => s(p.permission) === permission && s(p.role) === "support"),
         content: perms.some((p) => s(p.permission) === permission && s(p.role) === "content"),
         read_only: perms.some((p) => s(p.permission) === permission && s(p.role) === "read_only") })),
-      flags: c.flags, announcements: c.announcements,
-      maintenance: { enabled: c.maintenance.enabled, message: c.maintenance.message, minVersion: c.maintenance.minVersion },
       integrations: (await this.operations({ start: "2025-01-01", end: "2999-01-01" })).integrations };
   }
   async upsertAdmin(email: string, role: string, active: boolean) {

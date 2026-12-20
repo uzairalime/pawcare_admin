@@ -1,6 +1,7 @@
 "use client";
 import { useState, type ReactNode } from "react";
 import type { FunnelStep, Kpi, SeriesPoint } from "@/lib/types";
+import { fmtMoney } from "@/lib/global";
 
 export function Page({ title, sub, children, actions }: { title: string; sub?: string; children: ReactNode; actions?: ReactNode }) {
   return <main className="page"><header className="page-head"><div><h1>{title}</h1>{sub && <p>{sub}</p>}</div>{actions}</header>{children}</main>;
@@ -27,7 +28,7 @@ export function Kpis({ items }: { items: Kpi[] }) {
     const delta = k.previous == null || k.previous === 0 ? null : Math.round(((k.value - k.previous) / Math.abs(k.previous)) * 100);
     return <div className="kpi" key={k.key} style={{ borderTopColor: accents[i % accents.length] }}>
       <span className="kpi-label">{k.label}</span>
-      <strong>{k.format === "money" && k.value === 0 ? "—" : k.format === "money" ? `£${k.value.toLocaleString()}` : k.format === "pct" ? `${k.value}%` : k.value.toLocaleString()}</strong>
+      <strong>{k.format === "money" && k.value === 0 ? "—" : k.format === "money" ? fmtMoney(k.value, k.currency) : k.format === "pct" ? `${k.value}%` : k.value.toLocaleString()}</strong>
       {delta != null && <span className={delta >= 0 ? "delta up" : "delta down"}>{delta >= 0 ? "▲" : "▼"} {Math.abs(delta)}% vs previous period</span>}
       {k.note && <span className="kpi-note">{k.note}</span>}
     </div>;

@@ -5,6 +5,7 @@ import { Card, Donut, Empty, Funnel, Grid, Kpis, LineBars, Loading, Page, Pill, 
 import { qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
 import { repo } from "@/lib/repository";
+import { countryLabel, fmtMoney } from "@/lib/global";
 
 const SEV_COLOR = { high: "#D64545", medium: "#D9930D", low: "#1FA8A0" } as const;
 
@@ -25,7 +26,7 @@ export default function OverviewPage() {
           <div className="kpi"><span className="kpi-label">Premium subscribers</span><strong>{h.premium.toLocaleString()}</strong>
             <span className="delta up">+{h.premiumNew} in this range</span><span className="kpi-note">{h.premiumPct}% of registered users</span></div>
           <div className="kpi"><span className="kpi-label">Revenue in range</span>
-            <strong>{h.revenue == null ? "—" : `£${h.revenue.toLocaleString(undefined, { maximumFractionDigits: 0 })}`}</strong>
+            <strong>{!h.revenue?.length ? "—" : h.revenue.map((r) => fmtMoney(Math.round(r.amount), r.currency)).join(" + ")}</strong>
             <span className="kpi-note">{h.revenueNote}</span></div>
         </div>
         <Kpis items={data.kpis} />
@@ -64,10 +65,10 @@ export default function OverviewPage() {
             <p className="muted small" style={{ marginBottom: 0 }}>Each percentage is of the previous step, so you can see exactly where people stop. Hatched steps come from PostHog EU, which isn’t connected yet. The full picture is in <Link href="/analytics" style={{ fontWeight: 700, color: "#B85E08" }}>Analytics</Link>.</p>
           </Card>
           <Card title="Where users are" accent="#0f766e">
-            <Donut data={data.countries} />
+            <Donut data={data.countries.map((c) => ({ ...c, label: /^[A-Z]{2}$/.test(c.label) ? countryLabel(c.label) : c.label }))} />
             <p className="muted small" style={{ marginBottom: 0, marginTop: 14 }}>
-              Waitlist: <b style={{ color: "var(--ink)" }}>{data.waitlist.total} people</b> — {data.waitlist.gb} in the UK, {data.waitlist.ie} in Ireland.
-              English first, German second; “elsewhere” stays visible rather than being folded into the UK.
+              Waitlist: <b style={{ color: "var(--ink)" }}>{data.waitlist.total} people</b>{data.waitlist.byCountry.length ? " — " + data.waitlist.byCountry.map((c) => `${c.value} in ${c.label}`).join(", ") : ""}.
+              Every country stays named rather than folded into “elsewhere”, because this list is how the next pack gets chosen.
             </p>
           </Card>
         </Grid>

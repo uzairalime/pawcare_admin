@@ -7,6 +7,8 @@ import { useMemo, useState } from "react";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
 import { repo } from "@/lib/repository";
+import { countryLabel, countryName } from "@/lib/global";
+import { CountrySelect } from "@/components/global-ui";
 import type { SupportTicket } from "@/lib/types";
 import {
   Card, Empty, Grid, Kpis, Loading, Notice, Page, Pill, QrAlertsCard, Table, Tabs, fmtDate, toast, toneFor,
@@ -188,8 +190,8 @@ export default function SupportPage() {
         <Card title={`Waitlist · ${label}`} accent="#1FA8A0">
           <div className="stat-list" style={{ marginBottom: 14 }}>
             <div><span>In this range</span><b>{data.waitlist.length}</b></div>
-            <div><span>United Kingdom</span><b>{data.waitlist.filter((w) => w.country === "GB").length}</b></div>
-            <div><span>Ireland</span><b>{data.waitlist.filter((w) => w.country === "IE").length}</b></div>
+            {[...new Set(data.waitlist.map((w) => w.country))].map((code) =>
+              <div key={code}><span>{countryName(code)}</span><b>{data.waitlist.filter((w) => w.country === code).length}</b></div>)}
             <div><span>Dog owners</span><b>{data.waitlist.filter((w) => /dog/i.test(w.pets)).length}</b></div>
             <div><span>Cat owners</span><b>{data.waitlist.filter((w) => /cat/i.test(w.pets)).length}</b></div>
           </div>
@@ -209,9 +211,7 @@ export default function SupportPage() {
           </div>
           <div className="filters">
             <input value={wq} onChange={(e) => setWq(e.target.value)} placeholder="Search email or pet" aria-label="Search waitlist" />
-            <select value={wc} onChange={(e) => setWc(e.target.value)} aria-label="Waitlist country">
-              <option value="all">UK &amp; Ireland</option><option value="GB">🇬🇧 United Kingdom</option><option value="IE">🇮🇪 Ireland</option>
-            </select>
+            <CountrySelect value={wc === "all" ? "" : wc} onChange={(v) => setWc(v || "all")} only={data.waitlist.map((w) => w.country)} />
             <span className="muted small">{waitlist.length} of {data.waitlist.length} in range</span>
           </div>
           {waitlist.length ? (
@@ -219,7 +219,7 @@ export default function SupportPage() {
               {waitlist.map((w) => (
                 <tr key={`${w.email}-${w.at}`}>
                   <td>{w.email}</td>
-                  <td><Pill tone={w.country === "IE" ? "amber" : "teal"}>{w.country}</Pill></td>
+                  <td><Pill tone="teal">{countryLabel(w.country)}</Pill></td>
                   <td>{w.pets}</td>
                   <td>{fmtDate(w.at)}</td>
                 </tr>

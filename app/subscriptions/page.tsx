@@ -45,7 +45,7 @@ const PRICE_CHECKLIST: { id: string; title: string; detail: string; href?: strin
   {
     id: "decide",
     title: "Decide the price per storefront first",
-    detail: "PawCare launches in GB (£) and Ireland (€). Set both deliberately — don’t let a store auto-conversion pick the Irish price for you.",
+    detail: "Every storefront PawCare sells in gets a price somebody chose. Apple equalisation and Play conversion make fine drafts for countries you don't sell in yet; they shouldn't pick the Irish price for you, and Premium stays off sale where there's no pack to justify it. The full checklist is docs/store-setup-global.md, and pitch and sellability live on Payments.",
   },
   {
     id: "apple-existing",
@@ -292,17 +292,17 @@ export default function SubscriptionsPage() {
               <div><span>Existing records</span><b>{data.rules.recordsNeverLocked ? "Never locked" : "—"}</b></div>
             </div>
             <p className="muted small" style={{ marginBottom: 0 }}>
-              The free plan covers {data.rules.freePets} pets. Reminders are free on every
-              plan, including after Premium lapses, and records an owner already entered are
-              never locked behind a payment. The database refuses a config that breaks either
-              promise — try it on Content &amp; Contact and you’ll see the refusal rather than
-              a quiet success. Premium sells convenience, not care.
+              The free plan covers {data.rules.freePets} active pets, read from the published
+              config rather than typed here. Reminders are free on every plan, including after
+              Premium lapses, and records an owner already entered are never locked behind a
+              payment. Neither promise is a setting: the validator pins both to true, so no
+              draft, rollback or form can weaken them. Premium sells convenience, not care.
             </p>
           </Card>
         </>
       )}
 
-      {tab === "products" && <><EntitlementsMatrix /><OfferConfigCard key={JSON.stringify(data.offer)} offer={data.offer} /></>}
+      {tab === "products" && <><EntitlementsMatrix offer={data.offer} /><OfferConfigCard offer={data.offer} /></>}
       {tab === "subscribers" && (
         <Card title={`Subscribers (${subscribers.length} of ${data.subscribers.length})`} accent="#8B7CF6">
           <div className="filters">
@@ -526,63 +526,92 @@ function SubscriberTable({ rows }: { rows: Subscriber[] }) {
   );
 }
 
-const PLANS = [
-  { name: "Free", price: "£0", ie: "€0 in Ireland", tag: "The care basics, forever", features: ["2 pets", "Dose & vaccine reminders — always free", "Medical records & documents", "QR lost-pet tag", "Records never locked"] },
-  { name: "Premium", price: "£4.99/mo or £29.99/yr", ie: "€4.99 / €29.99 in Ireland", tag: "For the whole household", featured: true, features: ["Unlimited pets", "Shared household & family roles", "Travel countdown & AHC windows", "Sitter handover links", "A4 vet summary PDF", "Everything in Free"] },
-  { name: "Lifetime", price: "£79.99", ie: "€79.99 in Ireland", tag: "Pay once, done", features: ["Everything in Premium", "One payment, no renewal", "Future Premium features included", "Records never locked, obviously"] },
-];
+/** Targets, labelled as targets. The amounts live in App Store Connect and
+ *  Play Console and arrive through RevenueCat; making them settings would
+ *  invite somebody to think this panel sets prices. The Lifetime target
+ *  isn't decided yet, so no number is invented for it. */
 function PlanCards({ offer }: { offer: OfferConfig }) {
-  return <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))" }}>
-    {PLANS.filter((x) => x.name !== "Lifetime" || offer.showLifetime).map((x) => (
-      <div className={`plan-card${x.featured ? " featured" : ""}`} key={x.name}>
-        <div className="row" style={{ justifyContent: "space-between" }}><b style={{ fontFamily: "Nunito", fontSize: 17 }}>{x.name}</b>
-          {x.featured && offer.annualBestValue && <Pill tone="orange">Annual · best value</Pill>}</div>
-        <div style={{ fontFamily: "Nunito", fontWeight: 900, fontSize: 21, marginTop: 8 }}>{x.price}</div>
-        <div className="muted small">{x.ie} · {x.tag}{x.name === "Premium" ? ` · ${offer.trialDays}-day trial` : ""}</div>
-        <ul>{x.features.map((f) => <li key={f}><span style={{ color: "var(--green)", fontWeight: 900 }}>✓</span> {f}</li>)}</ul>
-      </div>))}
-  </div>;
+  const plans = [
+    { name: "Free", price: "Free", ie: "In every country, with or without a pack", tag: "The care basics, forever",
+      features: [`${offer.freePetLimit} active ${offer.freePetLimit === 1 ? "pet" : "pets"}`,
+        offer.freeOtherPeopleLimit === 0 ? "No household sharing" : `${offer.freeOtherPeopleLimit} other ${offer.freeOtherPeopleLimit === 1 ? "person" : "people"} in the household`,
+        "Dose & vaccine reminders — always free", "Medical records & documents", "QR lost-pet tag", "Records never locked"] },
+    { name: "Premium", price: "£4.99/mo · £29.99/yr (GB target)", ie: "€4.99 / €29.99 IE target · other storefronts set deliberately, never auto-converted",
+      tag: "For the whole household", featured: true,
+      features: ["Unlimited pets", "Shared household & family roles", "Travel countdown & AHC windows", "Sitter handover links", "A4 vet summary PDF", "Everything in Free"] },
+    { name: "Lifetime", price: "Target not set yet", ie: "The stores will hold the amount",
+      tag: "Pay once, done",
+      features: ["Everything in Premium", "One payment, no renewal", "Future Premium features included", "Records never locked, obviously"] },
+  ];
+  return <>
+    <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(240px,1fr))" }}>
+      {plans.filter((x) => x.name !== "Lifetime" || offer.showLifetime).map((x) => (
+        <div className={`plan-card${x.featured ? " featured" : ""}`} key={x.name}>
+          <div className="row" style={{ justifyContent: "space-between" }}><b style={{ fontFamily: "Nunito", fontSize: 17 }}>{x.name}</b>
+            {x.featured && offer.annualBestValue && <Pill tone="orange">Annual · best value</Pill>}</div>
+          <div style={{ fontFamily: "Nunito", fontWeight: 900, fontSize: 21, marginTop: 8 }}>{x.price}</div>
+          <div className="muted small">{x.ie} · {x.tag}</div>
+          <ul>{x.features.map((f) => <li key={f}><span style={{ color: "var(--green)", fontWeight: 900 }}>✓</span> {f}</li>)}</ul>
+        </div>))}
+    </div>
+    <p className="muted small" style={{ marginTop: -6 }}>
+      Limits above are live from the published config. Amounts aren&apos;t: £/€4.99 and 29.99
+      are targets, the Lifetime target isn&apos;t decided, and trial length belongs to the
+      stores&apos; introductory offer. {offer.premiumStoreLive
+        ? "Premium is marked as on sale, so the household limit is being enforced."
+        : "Premium isn't on sale yet, so the household limit isn't enforced — the pet limit is."}
+    </p>
+  </>;
 }
 
-const ENTITLEMENTS: [string, string, string, string][] = [
-  ["Pets", "2", "Unlimited", "Unlimited"], ["Dose & vaccine reminders", "✓", "✓", "✓"],
+const entitlements = (offer: OfferConfig): [string, string, string, string][] => [
+  ["Active pets", String(offer.freePetLimit), "Unlimited", "Unlimited"],
+  ["Other people in the household", offer.freeOtherPeopleLimit === 0 ? "—" : String(offer.freeOtherPeopleLimit), "Unlimited", "Unlimited"],
+  ["Dose & vaccine reminders", "✓", "✓", "✓"],
   ["Medical records & documents", "✓", "✓", "✓"], ["Existing records if you stop paying", "Never locked", "Never locked", "Never locked"],
-  ["Household sharing", "—", "✓", "✓"], ["Travel countdown", "—", "✓", "✓"],
+  ["Travel countdown", "—", "✓", "✓"],
   ["Sitter handover", "—", "✓", "✓"], ["QR lost-pet tag", "✓", "✓", "✓"],
   ["A4 vet summary PDF", "—", "✓", "✓"], ["Photo memories", "Limited", "Unlimited", "Unlimited"],
   ["Symptom guides (vet-reviewed)", "✓", "✓", "✓"],
 ];
-function EntitlementsMatrix() {
+function EntitlementsMatrix({ offer }: { offer: OfferConfig }) {
   return <><div style={{ height: 16 }} /><Card title="Entitlements matrix" accent="#8B7CF6">
-    <p className="muted small" style={{ marginTop: 0 }}>Eleven rows, one promise running through them: care isn&apos;t the paywall. Reminders, records and QR stay free because a pet shouldn&apos;t miss a dose over a subscription.</p>
+    <p className="muted small" style={{ marginTop: 0 }}>One promise running through them: care isn&apos;t the paywall. Reminders, records and QR stay free because a pet shouldn&apos;t miss a dose over a subscription.</p>
     <Table head={["Feature", "Free", "Premium", "Lifetime"]}>
-      {ENTITLEMENTS.map(([f, a, b, c]) => <tr key={f}><td><b>{f}</b></td>
+      {entitlements(offer).map(([f, a, b, c]) => <tr key={f}><td><b>{f}</b></td>
         {[a, b, c].map((v, i) => <td key={i}>{v === "✓" ? <span style={{ color: "var(--green)", fontWeight: 900 }}>✓</span> : v === "—" ? <span className="muted">—</span> : v}</td>)}</tr>)}
     </Table>
   </Card></>;
 }
 
+/** Read-only here on purpose. These values live in the published config, so
+ *  editing them belongs in App Settings where the change gets a preview, a
+ *  note, a version and an audit row — not in a second form that saves the
+ *  same keys by another door. */
 function OfferConfigCard({ offer }: { offer: OfferConfig }) {
-  const [cfg, setCfg] = useState(offer); const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
-  const set = (patch: Partial<OfferConfig>) => setCfg((c) => ({ ...c, ...patch }));
-  return <><div style={{ height: 16 }} /><Card title="Offer configuration" accent="#EF7FA6">
-    <p className="muted small" style={{ marginTop: 0 }}>What the paywall offers and says. Prices themselves live in the stores; this is trial length, limits and words — and every save is audited with before and after.</p>
-    <Grid cols={2}>
-      <div className="field"><label>Trial days</label><input type="number" min={0} max={90} value={cfg.trialDays} onChange={(e) => set({ trialDays: Number(e.target.value) })} /></div>
-      <div className="field"><label>Free pet limit</label><input type="number" min={1} max={10} value={cfg.freePetLimit} onChange={(e) => set({ freePetLimit: Number(e.target.value) })} /></div>
-    </Grid>
-    <div className="field"><label>Paywall headline</label><input value={cfg.paywallHeadline} onChange={(e) => set({ paywallHeadline: e.target.value })} /></div>
-    <div className="field"><label>Paywall sub-copy</label><textarea rows={2} value={cfg.paywallSub} onChange={(e) => set({ paywallSub: e.target.value })} /></div>
-    <div className="row" style={{ gap: 22, margin: "10px 0 16px" }}>
-      <Toggle on={cfg.showLifetime} onChange={(v) => set({ showLifetime: v })} label="Show Lifetime on the paywall" />
-      <Toggle on={cfg.annualBestValue} onChange={(v) => set({ annualBestValue: v })} label="Mark annual as best value" />
+  return <><div style={{ height: 16 }} /><Card title="What the paywall offers and says" accent="#EF7FA6">
+    <Notice tone="lilac">
+      <b>There&apos;s no trial-days box any more, and no price box either.</b> Apple and Google
+      own the introductory offer and the amounts, the app never showed the trial length this
+      panel used to save, and <code>admin_save_settings()</code> refuses <code>trial_days</code>{" "}
+      outright. The synced trial will appear with the store products once RevenueCat exists.
+    </Notice>
+    <div className="kv">
+      <span>Active pets on free</span><b>{offer.freePetLimit}</b>
+      <span>Other people on free</span><b>{offer.freeOtherPeopleLimit}{offer.premiumStoreLive ? "" : " (not enforced until Premium is on sale)"}</b>
+      <span>Premium on sale</span><span>{offer.premiumStoreLive ? "Yes — the household limit is live" : "No"}</span>
+      <span>Headline</span><span>“{offer.paywallHeadline}”</span>
+      <span>Sub-copy</span><span>“{offer.paywallSub}”</span>
+      <span>Lifetime shown</span><span>{offer.showLifetime ? "Yes" : "No"}</span>
+      <span>Annual badge</span><span>{offer.annualBestValue ? "“Best value”" : "None"}</span>
     </div>
-    {err && <p className="err">{err}</p>}
-    <button className="btn primary" disabled={busy} onClick={async () => {
-      setBusy(true); setErr("");
-      try { await repo().saveOfferConfig(cfg); invalidate("subscriptions"); invalidate("audit"); toast("Offer saved", "The paywall picks this up on next launch. Audited, before and after."); }
-      catch (e) { setErr(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
-    }}>{busy ? "Saving…" : "Save offer configuration"}</button>
+    <div className="row" style={{ marginTop: 16 }}>
+      <Link className="btn primary" href="/app-settings?tab=paywall">Change these in App Settings</Link>
+      <span className="muted small">
+        One door for every setting, with a preview of the whole effect, a required note, and
+        before and after in the audit log.
+      </span>
+    </div>
   </Card></>;
 }
 

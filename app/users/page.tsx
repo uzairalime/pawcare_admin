@@ -5,6 +5,8 @@ import { Card, Empty, Loading, Notice, Page, Pill, Table, Tabs, downloadCsv, fmt
 import { StatusPill } from "@/components/moderation";
 import { qk, useQuery } from "@/lib/cache";
 import { repo } from "@/lib/repository";
+import { countryLabel } from "@/lib/global";
+import { CountrySelect } from "@/components/global-ui";
 import type { AdminUserRow } from "@/lib/types";
 
 const AVATAR_COLORS = ["#F07D1A", "#8B7CF6", "#1FA8A0", "#EF7FA6", "#3FA45B", "#E8B33C", "#5B8DEF"];
@@ -14,7 +16,7 @@ function avatarColor(name: string): string {
 }
 const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase() ?? "").join("") || "?";
-const countryLabel = (c: string) => (c === "GB" ? "🇬🇧 GB" : c === "IE" ? "🇮🇪 IE" : c);
+// Country names and the filter both come from the registry now.
 
 type Tab = "users" | "households" | "devices";
 
@@ -74,11 +76,7 @@ export default function UsersPage() {
       <div className="filters">
         <input type="search" placeholder="Search name or email…" value={q}
           onChange={(e) => setQ(e.target.value)} aria-label="Search users" />
-        <select value={country} onChange={(e) => setCountry(e.target.value)} aria-label="Country">
-          <option value="">UK &amp; Ireland</option>
-          <option value="GB">🇬🇧 United Kingdom (GB)</option>
-          <option value="IE">🇮🇪 Ireland (IE)</option>
-        </select>
+        <CountrySelect value={country} onChange={setCountry} />
         <select value={plan} onChange={(e) => setPlan(e.target.value)} aria-label="Plan">
           <option value="">All plans</option>
           <option value="free">Free</option>

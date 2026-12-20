@@ -10,7 +10,7 @@ import { ToastHost } from "@/components/ui";
 
 export const NAV: { group: string; items: [string, string, string][] }[] = [
   { group: "Operate", items: [["/", "Overview", "▦"], ["/users", "Users", "☺"], ["/analytics", "Analytics", "∿"], ["/support", "Support", "☷"], ["/messaging", "Messaging", "✉"]] },
-  { group: "Configure", items: [["/subscriptions", "Subscriptions", "$"], ["/content", "Content & Contact", "▤"], ["/reference", "Reference Data", "📖"]] },
+  { group: "Configure", items: [["/app-settings", "App Settings", "◉"], ["/legal", "Legal Documents", "§"], ["/countries", "Countries", "◎"], ["/payments", "Payments", "¤"], ["/subscriptions", "Subscriptions", "$"], ["/content", "Help Articles", "▤"], ["/reference", "Reference Data", "📖"]] },
   { group: "Trust & platform", items: [["/privacy", "Privacy", "⛨"], ["/trust", "Trust & Safety", "⚠"], ["/operations", "Operations", "⚙"], ["/settings", "Settings & Roles", "☰"]] },
 ];
 export function getSession(): Session | null {

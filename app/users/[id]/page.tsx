@@ -8,9 +8,16 @@ import {
 } from "@/components/ui";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { repo } from "@/lib/repository";
+import { countryLabel } from "@/lib/global";
 import type { PetMetadata, PetSensitive, UserDetail } from "@/lib/types";
 import { AccountStateModal, ScheduleDeletionModal, StatusPill } from "@/components/moderation";
 import { STATUS_BLURB, reasonLabel } from "@/lib/moderation";
+import { VACCINE_SOURCE_LABEL, type VaccineDateSource } from "@/lib/vaccines";
+
+const VACCINE_SOURCE_TONE: Record<VaccineDateSource, string> = {
+  vet_card: "green", country_schedule: "teal", general_guidance: "amber",
+  owner_record: "lilac", no_date: "red",
+};
 
 const AVATAR_COLORS = ["#F07D1A", "#8B7CF6", "#1FA8A0", "#EF7FA6", "#3FA45B", "#E8B33C", "#5B8DEF"];
 function avatarColor(name: string): string {
@@ -79,6 +86,41 @@ function SensitivePanel({ pet, grant, onRevoke, onExpire }: {
         <Table head={["Medication", "Dose", "Schedule", "Since"]}>
           {grant.medications.map((m) => (
             <tr key={m.name}><td><b>{m.name}</b></td><td>{m.dose}</td><td>{m.schedule}</td><td>{fmtDate(m.since)}</td></tr>
+          ))}
+        </Table>
+      )}
+
+      <h3>Vaccines and parasite cover</h3>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Read-only, like everything under this grant — there&apos;s no admin path that
+        edits an owner&apos;s medical record, and there shouldn&apos;t be. The pill says
+        where each reminder date came from, because a date PawCare suggested
+        isn&apos;t a date a vet wrote.
+      </p>
+      {(grant.vaccines ?? []).length === 0 ? <Empty text="No vaccine records for this pet." /> : (
+        <Table head={["Record", "Given", "Next due", "Date came from", "Card"]}>
+          {(grant.vaccines ?? []).map((v, i) => (
+            <tr key={`${v.name}-${i}`} style={v.superseded ? { opacity: 0.55 } : undefined}>
+              <td>
+                <b>{v.name}</b>
+                {v.coversText && <div className="muted small">{v.coversText}</div>}
+                <div className="row" style={{ marginTop: 4 }}>
+                  <Pill tone="neutral">{v.fromCatalogue ? "Catalogue" : "Freehand"}</Pill>
+                  {v.superseded && <Pill tone="neutral">Superseded by a booster</Pill>}
+                </div>
+              </td>
+              <td>{v.dateGiven ? fmtDate(v.dateGiven) : "—"}</td>
+              <td>{v.nextDue ? fmtDate(v.nextDue) : <span className="muted small">No date recorded</span>}</td>
+              <td>
+                <Pill tone={VACCINE_SOURCE_TONE[v.source]}>{VACCINE_SOURCE_LABEL[v.source]}</Pill>
+                {v.sourceUrl && (
+                  <div className="small" style={{ marginTop: 4 }}>
+                    <a href={v.sourceUrl} target="_blank" rel="noreferrer" style={{ textDecoration: "underline" }}>Checked source</a>
+                  </div>
+                )}
+              </td>
+              <td>{v.cardAttached ? "Attached" : <span className="muted small">Not attached</span>}</td>
+            </tr>
           ))}
         </Table>
       )}
@@ -252,7 +294,7 @@ export default function UserDetailPage() {
 
   return (
     <Page title={u.name}
-      sub={`${u.email} · ${u.country === "GB" ? "🇬🇧 United Kingdom" : u.country === "IE" ? "🇮🇪 Ireland" : u.country} · signed up ${fmtDate(u.signedUp)} · last active ${fmtDate(u.lastActive)}`}
+      sub={`${u.email} · ${countryLabel(u.country)} · signed up ${fmtDate(u.signedUp)} · last active ${fmtDate(u.lastActive)}`}
       actions={<Link className="btn small" href="/users">← All users</Link>}>
 
       <Card>
@@ -302,7 +344,7 @@ export default function UserDetailPage() {
         <Card title="Account" accent="#0f766e">
           <div className="kv">
             <span>Name</span><b>{u.name}</b><span>Email</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{u.email}</span>
-            <span>Country</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{u.country === "GB" ? "🇬🇧 United Kingdom" : u.country === "IE" ? "🇮🇪 Ireland" : u.country}</span>
+            <span>Country</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{countryLabel(u.country)}</span>
             <span>Signed up</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{fmtDate(u.signedUp)}</span>
             <span>Last active</span><span style={{ color: "var(--ink)", fontWeight: 400 }}>{fmtDate(u.lastActive)}</span>
             <span>Plan</span><span><Pill tone={toneFor(u.plan)}>{u.plan}</Pill></span>

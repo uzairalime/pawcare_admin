@@ -3,6 +3,7 @@
 // scheduled deletions), plus the public surfaces and the gateway in front of
 // them. Each tab loads on its own, so a moderation view that isn't applied
 // live yet can't take the rate limits down with it.
+import { RATE_SURFACES, checkRateLimits, windowLabel, type RateLimitRule } from "@/lib/app-settings";
 import { repo } from "@/lib/repository";
 import { invalidate, qk, useQuery } from "@/lib/cache";
 import { useRange } from "@/lib/range";
@@ -105,28 +106,62 @@ function PublicDoors() {
   </>;
 }
 
-function RateLimits({ rules: initial }: { rules: { surface: string; limit: string; window: string; enabled: boolean }[] }) {
+function RateLimits({ rules: initial }: { rules: RateLimitRule[] }) {
   const [rules, setRules] = useState(initial); const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
   const dirty = JSON.stringify(rules) !== JSON.stringify(initial);
+  const problem = (() => { try { checkRateLimits(rules); return ""; } catch (e) { return e instanceof Error ? e.message : String(e); } })();
+  const set = (i: number, patch: Partial<RateLimitRule>) =>
+    setRules((x) => x.map((y, j) => j === i ? { ...y, ...patch } : y));
   return <Card title="Rate-limit rules" accent="#F07D1A">
-    <Table head={["Surface", "Limit", "Window", "Enforcing"]}>
-      {rules.map((r, i) => <tr key={r.surface}>
-        <td><b>{r.surface}</b></td>
-        <td><input value={r.limit} aria-label={`Limit for ${r.surface}`} style={{ width: 150 }}
-          onChange={(e) => setRules((x) => x.map((y, j) => j === i ? { ...y, limit: e.target.value } : y))} /></td>
-        <td><input value={r.window} aria-label={`Window for ${r.surface}`} style={{ width: 190 }}
-          onChange={(e) => setRules((x) => x.map((y, j) => j === i ? { ...y, window: e.target.value } : y))} /></td>
+    <p className="muted small" style={{ marginTop: 0 }}>
+      The eight surfaces <code>public-links</code> really checks, as numbers rather than free
+      text — guessing at &ldquo;per hour / IP hash&rdquo; could quietly change a real window.
+      Bounds live in SQL too: 1 to 10,000 requests in a window of 60 seconds to a day.
+    </p>
+    <Table head={["Surface", "Requests allowed", "Window (seconds)", "That reads as", "Enforcing"]}>
+      {rules.map((r, i) => <tr key={r.surface} style={JSON.stringify(r) !== JSON.stringify(initial[i]) ? { background: "#FFF3E4" } : undefined}>
+        <td><b>{RATE_SURFACES[r.surface] ?? r.surface}</b><div className="muted small"><code>{r.surface}</code></div></td>
+        <td><input type="number" min={1} max={10000} step={1} style={{ width: 120 }}
+          value={Number.isFinite(r.maxRequests) ? r.maxRequests : ""}
+          aria-label={`Requests allowed for ${r.surface}`}
+          onChange={(e) => set(i, { maxRequests: e.target.value === "" ? Number.NaN : Number(e.target.value) })} /></td>
+        <td><input type="number" min={60} max={86400} step={60} style={{ width: 130 }}
+          value={Number.isFinite(r.windowSeconds) ? r.windowSeconds : ""}
+          aria-label={`Window in seconds for ${r.surface}`}
+          onChange={(e) => set(i, { windowSeconds: e.target.value === "" ? Number.NaN : Number(e.target.value) })} /></td>
+        <td className="muted small">{Number.isFinite(r.maxRequests) && Number.isFinite(r.windowSeconds)
+          ? `${r.maxRequests} per ${windowLabel(r.windowSeconds)}, by IP hash and token hash` : "—"}</td>
         <td><Toggle on={r.enabled} label={r.enabled ? "Enforcing" : "Off"}
-          onChange={(v) => setRules((x) => x.map((y, j) => j === i ? { ...y, enabled: v } : y))} /></td>
+          onChange={(v) => set(i, { enabled: v })} /></td>
       </tr>)}
     </Table>
+    {problem && dirty && <p className="err" role="alert" style={{ marginTop: 10 }}>{problem}</p>}
+    {error && <p className="err" role="alert" style={{ marginTop: 10 }}>{error}</p>}
     <div className="row" style={{ marginTop: 12 }}>
-      <button className="btn primary" disabled={busy || !dirty} onClick={async () => {
-        setBusy(true); try { await repo().saveRateLimits(rules); invalidate("trust"); invalidate("audit"); toast("Rate limits saved", "The gateway picks these up immediately. Audited."); }
+      <button className="btn primary" disabled={busy || !dirty || Boolean(problem)} onClick={async () => {
+        setBusy(true); setError("");
+        try { await repo().saveRateLimits(rules); invalidate("trust"); invalidate("audit"); invalidate("app-settings");
+          toast("Rate limits saved", "The gateway reads these on every request, so they apply immediately. Each row is audited with before and after."); }
+        catch (e) { setError(e instanceof Error ? e.message : String(e)); }
         finally { setBusy(false); }
       }}>{busy ? "Saving…" : "Save rate limits"}</button>
-      {dirty && <button className="btn" onClick={() => setRules(initial)}>Discard</button>}
+      {dirty && <button className="btn" onClick={() => { setRules(initial); setError(""); }}>Discard</button>}
     </div>
-    <p className="muted small" style={{ marginBottom: 0 }}>All four surfaces — QR, sitter, waitlist and email OTP — run through the same gateway. Turning a limit off is a deliberate, audited change, and the gateway still hashes IPs and honours revocations whatever these say.</p>
+    <div className="locked" style={{ marginTop: 14 }}>
+      <b className="small">There&apos;s no email-code limit here</b>
+      <p className="muted small" style={{ margin: "6px 0 0" }}>
+        An <code>otp</code> row still exists in the table and no PawCare code checks it, because
+        Supabase Auth owns code length, expiry and rate limits. The old editor offered it anyway,
+        which meant a save that changed nothing; SQL now refuses a payload carrying it, and this
+        screen never sends one. Tune email codes in the Supabase Auth settings.
+      </p>
+    </div>
+    <p className="muted small" style={{ marginBottom: 0 }}>
+      Turning a limit off is a deliberate, audited change, and the gateway still hashes IPs and
+      honours revocations whatever these say. Remember what a busy tag looks like, though: a
+      genuinely lost dog produces a burst of scans too, so a limit tight enough to stop a scraper
+      can also stop the neighbour who found her.
+    </p>
   </Card>;
 }

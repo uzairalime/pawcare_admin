@@ -5,12 +5,14 @@
 // type here for a raw pet row, only permission-checked metadata plus the
 // time-boxed break-glass payload.
 
+import type { PetVaccineRecord, VaccineCatalogueFields } from "./vaccines";
+
 export type AdminRole = "owner" | "support" | "content" | "read_only";
 export interface DateRange { start: string; end: string } // half-open [start, end), ISO dates
 export type RangePreset = "today"|"7d"|"30d"|"90d"|"this_month"|"monthly"|"yearly"|"all"|"custom";
 
 export interface SeriesPoint { label: string; value: number; secondary?: number }
-export interface Kpi { key: string; label: string; value: number; previous: number | null; format: "int"|"pct"|"money"; note?: string }
+export interface Kpi { key: string; label: string; value: number; previous: number | null; format: "int"|"pct"|"money"; note?: string; currency?: string }
 export interface FunnelStep { label: string; value: number; source: "postgres"|"posthog" }
 
 export interface Overview {
@@ -23,10 +25,10 @@ export interface Overview {
   granularity: "hour"|"day"|"week"|"month";
   /** Prototype headline cards. Revenue is null when RevenueCat isn't connected in live mode. */
   headline: { registered: number; registeredNew: number; pets: number; dogs: number; cats: number;
-    premium: number; premiumNew: number; premiumPct: number; revenue: number | null; revenueNote: string };
+    premium: number; premiumNew: number; premiumPct: number; revenue: { currency: string; amount: number }[] | null; revenueNote: string };
   activeBy: { daily: SeriesPoint[]; weekly: SeriesPoint[]; monthly: SeriesPoint[] };
   countries: SeriesPoint[];
-  waitlist: { total: number; gb: number; ie: number };
+  waitlist: { total: number; byCountry: SeriesPoint[] };
 }
 
 export interface Analytics {
@@ -68,6 +70,8 @@ export interface PetSensitive {
   medications: { name: string; dose: string; schedule: string; since: string }[];
   doctor: { name: string; clinic: string; phone: string; education?: string; experience?: string } | null;
   documents: { name: string; kind: string; uploaded: string }[];
+  /** Read-only, like everything here: where each reminder date came from. */
+  vaccines?: PetVaccineRecord[];
   photos: number; notes: string;
 }
 export interface UserDetail {
@@ -102,27 +106,43 @@ export interface Subscriptions {
   rules: { freePets: number; remindersFree: boolean; recordsNeverLocked: boolean };
   offer: OfferConfig;
 }
-export interface OfferConfig { trialDays: number; freePetLimit: number; paywallHeadline: string; paywallSub: string; showLifetime: boolean; annualBestValue: boolean }
+/** What the paywall currently offers, read from the published config for
+ *  display. Editing happens in App Settings through admin_save_settings();
+ *  prices and trial length aren't here at all, because Apple and Google
+ *  own both and a box in this panel would be decoration. */
+export interface OfferConfig {
+  freePetLimit: number; freeOtherPeopleLimit: number; premiumStoreLive: boolean;
+  paywallHeadline: string; paywallSub: string;
+  showLifetime: boolean; annualBestValue: boolean;
+}
 
-export interface ConfigVersion {
-  version: number; status: "draft"|"published"|"superseded"; createdAt: string; createdBy: string;
-  note: string; values: Record<string, string>;
-}
+/** Help articles only. The app doesn't fetch them yet, and the screen says
+ *  so; copy keys are gone entirely, because paywall copy lives in the
+ *  published config and a second copy system is how drift starts. */
 export interface Content {
-  config: ConfigVersion[];
   helpArticles: { id: string; title: string; locale: string; status: string; updated: string }[];
-  copyKeys: { key: string; en: string; de: string | null }[];
-  announcements: Announcement[];
-  flags: FeatureFlag[];
-  maintenance: { enabled: boolean; message: string; minVersion: string; forceBelow: string };
 }
+/** One of the three kill switches a trigger actually reads. */
 export interface FeatureFlag { key: string; description: string; enabled: boolean; rollout: number; countries: string[]; updated: string }
-export interface Announcement { id: string; title: string; body: string; countries: string[]; starts: string; ends: string; status: "scheduled"|"live"|"ended"|"draft" }
+/** announcements, as the table holds it. `scheduled` can exist in the
+ *  database but get_active_announcements() never serves it, so the editor
+ *  publishes with a window instead. */
+export interface Announcement {
+  id: string; title: string; body: string; severity: "info"|"warning"|"critical";
+  countries: string[]; minAppVersion: string | null; maxAppVersion: string | null;
+  linkUrl: string | null; starts: string; ends: string;
+  status: "draft"|"scheduled"|"published"|"archived";
+}
 
 export interface ReferenceItem {
   id: string; kind: "country_rule"|"vaccine"|"symptom_guide"; title: string; country: string;
   status: "draft"|"in_review"|"approved"|"published"; source: string; checkedOn: string;
   reviewer: string | null; clinical: boolean; stale: boolean; history: { at: string; by: string; action: string }[];
+  /** The real source link, when one has been checked. Empty source and
+   *  checkedOn mean nobody has — the panel says so rather than filling in. */
+  sourceUrl?: string | null;
+  /** Editable catalogue fields; present on vaccine rows only. */
+  vaccine?: VaccineCatalogueFields;
 }
 
 export interface SupportTicket {
@@ -160,7 +180,9 @@ export interface Privacy {
 
 export interface Trust {
   kpis: Kpi[]; events: SeriesPoint[];
-  rules: { surface: string; limit: string; window: string; enabled: boolean }[];
+  /** Typed, because the RPC wants numbers and guessing at free text could
+   *  quietly change a real window. `otp` never appears here. */
+  rules: { surface: string; maxRequests: number; windowSeconds: number; enabled: boolean }[];
   blocks: { id: string; surface: string; target: string; reason: string; at: string; active: boolean }[];
   anomalies: { at: string; surface: string; detail: string; severity: "high"|"medium"|"low" }[];
   qrAlerts: QrAlert[];
@@ -187,8 +209,6 @@ export interface AdminAccount { id: string; email: string; name: string; role: A
 export interface SettingsData {
   admins: AdminAccount[];
   permissions: { permission: string; owner: boolean; support: boolean; content: boolean; read_only: boolean }[];
-  flags: FeatureFlag[]; announcements: Announcement[];
-  maintenance: { enabled: boolean; message: string; minVersion: string };
   integrations: Integration[];
 }
 

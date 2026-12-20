@@ -142,11 +142,12 @@ export default function PrivacyPage() {
     </Grid>
 
     <Grid cols={2}>
-      <Card title="Retention rules" accent="#1FA8A0">
+      <Card title="Retention policy — not yet enforced by a job" accent="#1FA8A0">
+        <Notice tone="amber"><b>Intended policy, not a running purge.</b> No job consumes these rows yet, so there&apos;s no edit here — an edit that purges nothing would be worse than no box. Scheduled account deletion is real and separate; this table is the promise to check the privacy policy against, and the job is still owed.</Notice>
         <Table head={["Data", "Kept for", "Then what"]}>
           {data.retention.map((r) => <tr key={r.data}><td><b>{r.data}</b></td><td>{r.keep}</td><td className="muted">{r.action}</td></tr>)}
         </Table>
-        <p className="muted small" style={{ marginBottom: 0 }}>These are the rules the scheduled purge jobs enforce, shown here so they can be checked against the privacy policy. Changing one is a schema and policy change, not a toggle.</p>
+        <p className="muted small" style={{ marginBottom: 0 }}>Changing one is a schema and policy change, not a toggle — and until a job reads them, don&apos;t describe any of these periods to owners as already happening.</p>
       </Card>
 
       <Card title="Sub-processor register" accent="#F07D1A">

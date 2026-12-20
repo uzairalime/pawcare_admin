@@ -6,12 +6,17 @@
 // across a reload and no real person or pet appears anywhere in here.
 import type { AdminRepository } from "../repository";
 import { addDays, granularity, previousRange, rangeDays, today } from "../range";
-import { MODERATION_FLAT_DEFAULTS, checkUserFacingFacts, moderationFromFlat } from "../moderation";
+import { checkUserFacingFacts, moderationFromJson } from "../moderation";
+import { checkRateLimits, type SettingsPatch } from "../app-settings";
+import type { LegalDraftInput } from "../legal";
+import { DemoSettingsStore } from "./settings";
+import { demoPetVaccines, demoVaccineCatalogue, demoVaccineSourceStats, saveDemoVaccine } from "./vaccines";
+import type { VaccineCatalogueInput } from "../vaccines";
 import type {
   AdminUserRow, Analytics, AuditEntry, Content, DateRange, FunnelStep, Kpi,
   Messaging, Operations, Overview, PetMetadata, PetSensitive, Privacy,
   ReferenceItem, SeriesPoint, Session, SettingsData, Subscriptions, Support,
-  SupportTicket, Trust, UserDetail, QrAlert, OfferConfig, Announcement,
+  SupportTicket, Trust, UserDetail, QrAlert, Announcement,
   AccountStatusResult, Appeal, DecideAppealInput, DeletionImpact, DeletionRequest,
   ModerationConfig, RefundRequestStatus, RefundsData, SafetyCase, SafetyOutcome,
   SafetyQueue, SafetySeverity, SessionRevokeOutcome, SafetyStatus, ScheduleDeletionInput, SetAccountStatusInput,
@@ -130,7 +135,6 @@ export class DemoRepository implements AdminRepository {
   private auditLog: AuditEntry[] = [];
   private grants = new Map<string, { petId: string; expiresAt: string }>();
   private counter = 100;
-  private contentState: Content | null = null;
   private referenceState: ReferenceItem[] | null = null;
   private ticketsState: SupportTicket[] | null = null;
   private subsState: { offered: Record<string, boolean>; revoked: Set<string>; replayed: Set<string> } = { offered: {}, revoked: new Set(), replayed: new Set() };
@@ -138,7 +142,15 @@ export class DemoRepository implements AdminRepository {
   private blocksState: Record<string, boolean> = {};
   private notesState: Record<string, { id: string; author: string; body: string; at: string }[]> = {};
   private adminsState: SettingsData["admins"] | null = null;
-  private offerState: OfferConfig = { trialDays: 14, freePetLimit: 2, paywallHeadline: "PawCare Premium, for the whole household", paywallSub: "Reminders stay free. Your records are never locked — Premium sells convenience, not care.", showLifetime: true, annualBestValue: true };
+  // Settings, kill switches, announcements and legal documents, with the
+  // live bounds and refusals. Built lazily so its seed audit row lands in
+  // this repository's log rather than a second one.
+  private settingsStore: DemoSettingsStore | null = null;
+  private store(): DemoSettingsStore {
+    return (this.settingsStore ??= new DemoSettingsStore(
+      (a, t, target, reason, before, after) => this.log(a, t, target, reason, before, after),
+      () => this.auditLog));
+  }
   private promosState: Subscriptions["promos"] | null = null;
   private refundsDataState: Omit<RefundsData, "summary"> | null = null;
   private safetyState: SafetyCase[] | null = null;
@@ -146,7 +158,6 @@ export class DemoRepository implements AdminRepository {
   private deletionsState: DeletionRequest[] | null = null;
   private campaignsState: Messaging["campaigns"] | null = null;
   private staleTokens = 9;
-  private maintenanceState = { enabled: false, message: "", minVersion: "0.9.0", forceBelow: "0.8.0" };
   private rulesState: Trust["rules"] | null = null;
   private restoreScheduled: string | null = null;
   private qrAlerts(): QrAlert[] { return [
@@ -157,8 +168,8 @@ export class DemoRepository implements AdminRepository {
 
   constructor() {
     const seed: [number, string, string, string, string | null][] = [
-      [2, "config.publish", "app_config", "v4", "Support hours updated"], [5, "reference.approve", "symptom_guide", "Vomiting — dog", null],
-      [9, "entitlement.grant", "user", "Anna Murphy", "Pilot thank-you comp"], [14, "flag.update", "feature_flag", "travel_countdown", "Rollout 50% → 100%"],
+      [5, "reference.approve", "symptom_guide", "Vomiting — dog", null],
+      [9, "entitlement.grant", "user", "Anna Murphy", "Pilot thank-you comp"], [14, "flag.update", "feature_flag", "travel_planning", "Rollout 25% → 50%"],
       [21, "break_glass.grant", "pet", "Milo (Beagle)", "Owner reported missing vaccine record"], [33, "export", "waitlist", "waitlist.csv", "Launch email prep"],
     ];
     this.auditLog = seed.map(([ago, action, tt, target, reason], i) => ({
@@ -215,7 +226,7 @@ export class DemoRepository implements AdminRepository {
       funnel: this.funnel(range),
       alerts: [
         { id: "a1", severity: "high", title: "Data request due in 4 days", detail: "Erasure request — the one-month legal clock doesn't pause.", href: "/privacy" },
-        { id: "a2", severity: "medium", title: "Irish vaccine rows still missing", detail: "IE catalogue has booklet names pending; mobile only reads published rows.", href: "/reference" },
+        { id: "a2", severity: "medium", title: "Irish vaccine rows still missing", detail: "The Irish catalogue is empty — no checked booklet names yet, so Irish owners type names freehand and get general guidance at best.", href: "/reference" },
         { id: "a3", severity: "medium", title: "RevenueCat, PostHog EU, Sentry EU not connected", detail: "Revenue, behaviour analytics and crashes stay blank until keys exist — no invented numbers.", href: "/operations" },
         { id: "a4", severity: "low", title: "Restore test due", detail: "Last recorded restore test is older than 30 days.", href: "/operations" },
       ],
@@ -224,8 +235,11 @@ export class DemoRepository implements AdminRepository {
         const premium = U.filter((u) => u.plan !== "free").length;
         // Demo-only sample revenue, dated and recomputed with the range. Live
         // mode returns null until RevenueCat is connected — never an estimate.
-        const revenue = Math.round(sumRange(range, (d) => U.filter((u) => u.premiumAt && u.premiumAt <= d && u.plan !== "lifetime" && u.plan !== "comp").length * 4.99 / 30.4
-          + U.filter((u) => u.premiumAt === d && u.plan === "lifetime").length * 79.99) * 100) / 100;
+        // Per currency, never added together: GB subscribers pay in GBP,
+        // Irish ones in EUR, and a total would need an exchange rate.
+        const revenueFor = (code: string) => Math.round(sumRange(range, (d) => U.filter((u) => u.country === code && u.premiumAt && u.premiumAt <= d && u.plan !== "lifetime" && u.plan !== "comp").length * 4.99 / 30.4
+          + U.filter((u) => u.country === code && u.premiumAt === d && u.plan === "lifetime").length * 79.99) * 100) / 100;
+        const revenue = [{ currency: "GBP", amount: revenueFor("GB") }, { currency: "EUR", amount: revenueFor("IE") }].filter((r) => r.amount > 0);
         return { registered: U.length, registeredNew: U.filter((u) => inRange(u.signedUp, range)).length,
           pets: pets.length, dogs: pets.filter((x) => x.species === "dog").length, cats: pets.filter((x) => x.species === "cat").length,
           premium, premiumNew: U.filter((u) => u.premiumAt && inRange(u.premiumAt, range)).length,
@@ -237,12 +251,9 @@ export class DemoRepository implements AdminRepository {
         weekly: bucket(range, (d) => careOn(d, U).active, (d) => U.filter((u) => u.signedUp === d).length, "week"),
         monthly: bucket(range, (d) => careOn(d, U).active, (d) => U.filter((u) => u.signedUp === d).length, "month"),
       },
-      countries: [
-        { label: "United Kingdom", value: U.filter((u) => u.country === "GB").length },
-        { label: "Ireland", value: U.filter((u) => u.country === "IE").length },
-        { label: "Elsewhere", value: U.filter((u) => u.country !== "GB" && u.country !== "IE").length },
-      ],
-      waitlist: { total: 14, gb: 10, ie: 4 },
+      countries: [...new Set(U.map((u) => u.country))].map((code) => ({
+        label: code, value: U.filter((u) => u.country === code).length })).filter((c) => c.value > 0),
+      waitlist: { total: 14, byCountry: [{ label: "GB", value: 10 }, { label: "IE", value: 4 }] },
     };
   }
 
@@ -264,10 +275,8 @@ export class DemoRepository implements AdminRepository {
         const r = rng(900 + i);
         return { cohort: `Week of ${start}`, size: Math.max(cohort.length, 2 + Math.floor(r() * 6)), weeks: Array.from({ length: 6 }, (_, w) => w > i ? null : Math.round(100 * Math.pow(0.82, w) * (0.9 + r() * 0.15))) };
       }).reverse(),
-      countries: [
-        { label: "United Kingdom", value: U.filter((u) => u.country === "GB" && inRange(u.signedUp, range)).length },
-        { label: "Ireland", value: U.filter((u) => u.country === "IE" && inRange(u.signedUp, range)).length },
-      ],
+      countries: [...new Set(U.map((u) => u.country))].map((code) => ({
+        label: code, value: U.filter((u) => u.country === code && inRange(u.signedUp, range)).length })).filter((c) => c.value > 0),
       eventDictionary: [
         ["dose_acknowledged", "A dose was marked given", "species, on_time", "Never pet or medication names"],
         ["pet_added", "A pet profile was created", "species, country", "No name, no breed free text"],
@@ -362,6 +371,7 @@ export class DemoRepository implements AdminRepository {
         name: ["Vaccination card", "Insurance policy", "Lab results", "Invoice — dental", "Pet passport page"][i],
         kind: ["vaccine", "insurance", "lab", "bill", "travel"][i], uploaded: addDays(today(), -20 - i * 35),
       })),
+      vaccines: demoPetVaccines(pet.species),
       photos: pet.counts.photos, notes: "Owner-entered notes stay visible only for this grant window.",
     };
   }
@@ -374,9 +384,7 @@ export class DemoRepository implements AdminRepository {
   private at(days: number, time = "10:24:00") { return `${addDays(today(), days)}T${time}Z`; }
   private person(id: string) { return this.usersData.find((u) => u.id === id)!; }
   async moderationConfig(): Promise<ModerationConfig> {
-    const c = await this.content();
-    const live = c.config.find((v) => v.status === "published");
-    return moderationFromFlat({ ...MODERATION_FLAT_DEFAULTS, ...(live?.values ?? {}) }, true);
+    return moderationFromJson(this.store().publishedConfig().moderation as unknown as Record<string, unknown>);
   }
   async revokeSessions(): Promise<SessionRevokeOutcome> {
     return { state: "done", detail: "Demo: every device would be signed out here. Refresh dies at once; an access token issued earlier could still read until it expires." };
@@ -806,13 +814,14 @@ export class DemoRepository implements AdminRepository {
 
   async subscriptions(range: DateRange): Promise<Subscriptions> {
     const U = this.usersData; const r = rng(4242);
+    const pay = this.store().publishedConfig().paywall;
     const products = [
       ["apple", "pawcare_premium_monthly", "Premium Monthly", "£4.99 / €4.99", "Monthly"],
       ["apple", "pawcare_premium_yearly", "Premium Yearly", "£29.99 / €29.99", "Yearly"],
-      ["apple", "pawcare_lifetime", "Lifetime", "£79.99 / €79.99", "One-time"],
+      ["apple", "pawcare_lifetime", "Lifetime", "Target not set yet", "One-time"],
       ["google", "pawcare_premium_monthly", "Premium Monthly", "£4.99 / €4.99", "Monthly"],
       ["google", "pawcare_premium_yearly", "Premium Yearly", "£29.99 / €29.99", "Yearly"],
-      ["google", "pawcare_lifetime", "Lifetime", "£79.99 / €79.99", "One-time"],
+      ["google", "pawcare_lifetime", "Lifetime", "Target not set yet", "One-time"],
     ].map(([store, productId, title, priceDisplay, period], i) => ({
       id: `${store}-${productId}`, store: store as "apple" | "google", productId, title, priceDisplay, period,
       offered: this.subsState.offered[`${store}-${productId}`] ?? i % 3 !== 2, syncedAt: "Not synced — RevenueCat not connected",
@@ -829,7 +838,7 @@ export class DemoRepository implements AdminRepository {
         kpi("new", "New Premium", range, (x) => U.filter((u) => u.premiumAt && inRange(u.premiumAt, x)).length),
         kpi("trials", "Trials started", range, (x) => Math.round(U.filter((u) => u.premiumAt && inRange(u.premiumAt, x)).length * 1.7)),
         kpi("conv", "Signup → Premium", range, (x) => { const c = U.filter((u) => inRange(u.signedUp, x)); return c.length ? Math.round(100 * c.filter((u) => u.premiumAt).length / c.length) : 0; }, "pct"),
-        { key: "rev", label: "Revenue (sample)", value: Math.round(sumRange(range, (d) => U.filter((u) => u.premiumAt && u.premiumAt <= d && u.plan !== "lifetime" && u.plan !== "comp").length * 4.99 / 30.4) ), previous: null, format: "money", note: "Sample demo revenue — RevenueCat isn't connected, so live mode shows —" },
+        ...[["GB","GBP"],["IE","EUR"]].map(([code, currency]) => ({ key: `rev-${currency}`, label: `Revenue ${currency} (sample)`, value: Math.round(sumRange(range, (d) => U.filter((u) => u.country === code && u.premiumAt && u.premiumAt <= d && u.plan !== "lifetime" && u.plan !== "comp").length * 4.99 / 30.4) ), previous: null, format: "money" as const, currency, note: "Sample demo revenue, per currency — live mode shows — until RevenueCat exists" })),
       ],
       products, subscribers: subscribers.filter((s) => inRange(s.started, { start: DATA_START, end: range.end })),
       grants: [
@@ -846,8 +855,11 @@ export class DemoRepository implements AdminRepository {
         { id: "wh-3", type: "BILLING_ISSUE", at: addDays(today(), -6) + "T08:44:00Z", status: (this.subsState.replayed.has("wh-3") ? "queued" : "failed") as "failed" | "queued" },
       ],
       revenuecatConnected: false,
-      rules: { freePets: this.offerState.freePetLimit, remindersFree: true, recordsNeverLocked: true },
-      offer: { ...this.offerState },
+      rules: { freePets: pay.free_pet_limit, remindersFree: true, recordsNeverLocked: true },
+      offer: { freePetLimit: pay.free_pet_limit, freeOtherPeopleLimit: pay.free_other_people_limit,
+        premiumStoreLive: pay.premium_store_live, paywallHeadline: pay.headline,
+        paywallSub: pay.sub_copy, showLifetime: pay.show_lifetime,
+        annualBestValue: pay.annual_best_value },
     };
   }
   async setProductOffered(productId: string, offered: boolean) { this.subsState.offered[productId] = offered; this.log("offering.update", "store_product", productId, null, String(!offered), String(offered)); }
@@ -855,99 +867,71 @@ export class DemoRepository implements AdminRepository {
   async replayWebhook(id: string) { this.subsState.replayed.add(id); this.log("webhook.replay", "webhook_event", id, null); }
 
   async content(): Promise<Content> {
-    if (this.contentState) return this.contentState;
-    const base = {
-      support_email: "support@pawcare.example", support_hours: "Mon–Fri, 9:00–17:00 (UK/Ireland)",
-      privacy_url: "https://pawcare.example/privacy", terms_url: "https://pawcare.example/terms",
-      company_name: "PawCare Ltd (placeholder)", company_address: "To be confirmed before launch",
-      eu_representative: "Article 27 advice pending", free_pet_limit: "2",
-      reminders_free: "true", records_never_locked: "true", min_app_version: "0.9.0",
-      ...MODERATION_FLAT_DEFAULTS,
-    };
-    this.contentState = {
-      config: [
-        { version: 4, status: "published", createdAt: addDays(today(), -2), createdBy: "Uzair", note: "Support hours updated", values: base },
-        { version: 3, status: "superseded", createdAt: addDays(today(), -18), createdBy: "Uzair", note: "Privacy URL final", values: { ...base, support_hours: "Mon–Fri, 10:00–16:00" } },
-        { version: 2, status: "superseded", createdAt: addDays(today(), -40), createdBy: "Uzair", note: "Launch placeholders", values: { ...base, privacy_url: "https://pawcare.example/privacy-draft" } },
-      ],
-      helpArticles: [
-        { id: "h1", title: "Sharing a pet with your household", locale: "en", status: "published", updated: addDays(today(), -6) },
-        { id: "h2", title: "What Premium includes — and what stays free", locale: "en", status: "published", updated: addDays(today(), -12) },
-        { id: "h3", title: "Travelling GB → EU: the AHC window", locale: "en", status: "in_review", updated: addDays(today(), -3) },
-      ],
-      copyKeys: [
-        { key: "onboarding.title", en: "Your pet's whole record, in one place", de: null },
-        { key: "today.empty", en: "Nothing due today. Enjoy the quiet.", de: null },
-        { key: "paywall.promise", en: "Reminders stay free. Your records are never locked.", de: null },
-      ],
-      announcements: [
-        { id: "an1", title: "Travel countdown is live", body: "Plan GB/EU trips from real vaccine dates.", countries: ["GB", "IE"], starts: addDays(today(), -4), ends: addDays(today(), 20), status: "live" },
-        { id: "an2", title: "German is coming", body: "Second fully localised language, in progress.", countries: ["DE"], starts: addDays(today(), 30), ends: addDays(today(), 90), status: "scheduled" },
-      ],
-      flags: [
-        { key: "travel_countdown", description: "Travel prep from real dates", enabled: true, rollout: 100, countries: ["GB", "IE"], updated: addDays(today(), -14) },
-        { key: "symptom_router", description: "Vet-reviewed urgency router — off until a named vet approves", enabled: false, rollout: 0, countries: [], updated: addDays(today(), -30) },
-        { key: "sitter_handover", description: "Sitter links through the rate-limited gateway", enabled: true, rollout: 50, countries: ["GB"], updated: addDays(today(), -7) },
-        { key: "qr_lost_pet", description: "QR lost-pet profile", enabled: true, rollout: 100, countries: ["GB", "IE"], updated: addDays(today(), -20) },
-      ],
-      maintenance: this.maintenanceState,
-    };
-    return this.contentState;
+    // Help articles only, and the screen says the app doesn't fetch them.
+    return { helpArticles: [
+      { id: "h1", title: "Sharing a pet with your household", locale: "en", status: "published", updated: addDays(today(), -6) },
+      { id: "h2", title: "What Premium includes — and what stays free", locale: "en", status: "published", updated: addDays(today(), -12) },
+      { id: "h3", title: "Travelling GB → EU: the AHC window", locale: "en", status: "in_review", updated: addDays(today(), -3) },
+    ] };
   }
-  async saveConfigDraft(values: Record<string, string>, note: string) {
-    if (values.reminders_free === "false" || values.records_never_locked === "false")
-      throw new Error("The database refuses a config that paywalls reminders or locks existing records.");
-    if (values.support_email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(values.support_email)) throw new Error("Support email isn't a valid address.");
-    const c = await this.content();
-    c.config.unshift({ version: Math.max(...c.config.map((v) => v.version)) + 1, status: "draft", createdAt: today(), createdBy: "Uzair (demo)", note: note || "Draft", values });
-    this.log("config.draft", "app_config", `v${c.config[0].version}`, note || null);
+
+  async appSettings() { return this.store().appSettings(); }
+  async saveSettings(patch: SettingsPatch, note: string, publish: boolean) {
+    return this.store().saveSettings(patch, note, publish);
   }
-  async publishConfig(version: number) {
-    const c = await this.content();
-    c.config.forEach((v) => { if (v.status === "published") v.status = "superseded"; if (v.version === version) v.status = "published"; });
-    this.log("config.publish", "app_config", `v${version}`, null);
+  async publishConfig(version: number, reason?: string) { this.store().publishConfig(version, reason); }
+  async rollbackConfig(version: number, reason: string) { this.store().rollbackConfig(version, reason); }
+  async setFeatureFlag(key: string, enabled: boolean, rollout: number, countries: string[]) {
+    this.store().setFeatureFlag(key, enabled, rollout, countries);
   }
-  async rollbackConfig(version: number) {
-    const c = await this.content(); const src = c.config.find((v) => v.version === version); if (!src) return;
-    c.config.forEach((v) => { if (v.status === "published") v.status = "superseded"; });
-    const n = Math.max(...c.config.map((v) => v.version)) + 1;
-    c.config.unshift({ version: n, status: "published", createdAt: today(), createdBy: "Uzair (demo)", note: `Rollback of v${version} (as a new version)`, values: { ...src.values } });
-    this.log("config.rollback", "app_config", `v${version} → v${n}`, null);
-  }
-  async setFeatureFlag(key: string, enabled: boolean, rollout: number) {
-    const c = await this.content(); const f = c.flags.find((x) => x.key === key); if (!f) return;
-    this.log("flag.update", "feature_flag", key, null, `${f.enabled}/${f.rollout}%`, `${enabled}/${rollout}%`);
-    f.enabled = enabled; f.rollout = rollout; f.updated = today();
-  }
+  async legal() { return this.store().legal(); }
+  async saveLegalDraft(input: LegalDraftInput) { return this.store().saveLegalDraft(input); }
+  async publishLegal(versionId: string) { return this.store().publishLegal(versionId); }
 
   async reference(): Promise<ReferenceItem[]> {
     this.referenceState ??= [
       ["r1", "country_rule", "GB → EU: Animal Health Certificate (10-day window)", "GB", "published", "gov.uk", 25, null, false],
       ["r2", "country_rule", "Tapeworm treatment before GB entry (24–120h)", "GB", "published", "gov.uk", 25, null, false],
       ["r3", "country_rule", "Ireland entry rules & booklet names", "IE", "draft", "gov.ie", 120, null, false],
-      ["r4", "vaccine", "UK dog core vaccines (DHP, L4, kennel cough)", "GB", "published", "WSAVA / NOAH", 40, null, true],
-      ["r5", "vaccine", "UK cat core vaccines (RCP, FeLV)", "GB", "published", "WSAVA", 40, null, true],
-      ["r6", "vaccine", "Irish vaccine catalogue", "IE", "draft", "Pending source check", 150, null, true],
       ["r7", "symptom_guide", "Vomiting — dog: when it's urgent", "GB/IE", "in_review", "Drafted from vet triage guidance", 10, null, true],
       ["r8", "symptom_guide", "Cat not eating for 24 hours", "GB/IE", "draft", "Drafted from vet triage guidance", 8, null, true],
       ["r9", "symptom_guide", "Bloat signs — emergency now", "GB/IE", "approved", "Vet triage guidance", 30, "Dr Ana Patel BVSc", true],
     ].map(([id, kind, title, country, status, source, ago, reviewer, clinical]) => ({
       id: id as string, kind: kind as ReferenceItem["kind"], title: title as string, country: country as string,
       status: status as ReferenceItem["status"], source: source as string, checkedOn: addDays(today(), -(ago as number)),
-      reviewer: reviewer as string | null, clinical: clinical as boolean, stale: (ago as number) > 90,
+      // Only the British rules have a real link behind them here. The Irish
+      // draft deliberately hasn't: a demo URL would look like a checked
+      // Irish source, and nobody has checked one yet.
+      sourceUrl: id === "r1" || id === "r2" ? "https://www.gov.uk/bring-pet-to-great-britain" : null,
+      reviewer: reviewer as string | null, clinical: clinical as boolean, stale: (ago as number) > 180,
       history: [{ at: addDays(today(), -(ago as number)), by: "Uzair", action: `Checked against ${source}` }],
     }));
+    // Real catalogue shape, one row per booklet name, Ireland empty.
+    if (!this.referenceState.some((x) => x.kind === "vaccine"))
+      this.referenceState.push(...demoVaccineCatalogue());
     return this.referenceState;
   }
   async transitionReference(id: string, to: ReferenceItem["status"], reviewer?: string) {
     const items = await this.reference(); const it = items.find((x) => x.id === id); if (!it) return;
     if (to === "published" && it.status !== "approved") throw new Error("Publish without approval is refused by the database.");
-    if ((to === "approved" || to === "published") && it.clinical && !(reviewer || it.reviewer))
-      throw new Error("Clinical content needs a named vet reviewer before approval.");
+    // Each of the two accountable steps asks for the vet by name, catalogue
+    // rows included (0014) — an earlier reviewer's name on file isn't enough
+    // for SQL, so it isn't enough here either.
+    if ((to === "approved" || to === "published") && it.clinical && (reviewer ?? "").trim().length < 3)
+      throw new Error("Clinical content needs the reviewing vet named");
     if (reviewer) it.reviewer = reviewer;
     it.history.unshift({ at: today(), by: "Uzair (demo)", action: `${it.status} → ${to}${reviewer ? ` · reviewer ${reviewer}` : ""}` });
     it.status = to; this.log(`reference.${to}`, it.kind, it.title, reviewer ?? null);
   }
+  async saveVaccineCatalogue(input: VaccineCatalogueInput) {
+    const items = await this.reference();
+    const before = input.id ? items.find((x) => x.id === input.id)?.status : undefined;
+    const row = saveDemoVaccine(items, input, `vc-${++this.counter}`);
+    this.log(input.id ? "vaccine_catalogue.update" : "vaccine_catalogue.insert", "vaccine_catalogue",
+      `${row.country} ${row.title}`,
+      before && before !== row.status ? `${before} → draft on edit; needs a named vet again` : null);
+  }
+  async vaccineSourceStats(range: DateRange) { return demoVaccineSourceStats(range); }
 
   async support(range: DateRange): Promise<Support> {
     this.ticketsState ??= [
@@ -1066,11 +1050,17 @@ export class DemoRepository implements AdminRepository {
         { key: "links", label: "Active sitter links (current)", value: 7, previous: null, format: "int" },
       ],
       events: bucket(range, eventsOn),
+      // The eight surfaces public-links checks, at their seeded values.
+      // No otp row: Supabase Auth owns email codes and nothing reads it.
       rules: (this.rulesState ??= [
-        { surface: "QR profile (gateway)", limit: "30 requests", window: "per hour / IP hash", enabled: true },
-        { surface: "Sitter sheet + photo upload", limit: "60 requests", window: "per hour / link", enabled: true },
-        { surface: "Waitlist signup", limit: "5 signups", window: "per hour / IP hash", enabled: true },
-        { surface: "Email OTP", limit: "5 codes", window: "per hour / email", enabled: true },
+        { surface: "qr_view", maxRequests: 60, windowSeconds: 3600, enabled: true },
+        { surface: "qr_report", maxRequests: 5, windowSeconds: 3600, enabled: true },
+        { surface: "qr_page_report", maxRequests: 5, windowSeconds: 3600, enabled: true },
+        { surface: "sitter_view", maxRequests: 120, windowSeconds: 3600, enabled: true },
+        { surface: "sitter_report", maxRequests: 30, windowSeconds: 3600, enabled: true },
+        { surface: "sitter_photo", maxRequests: 20, windowSeconds: 3600, enabled: true },
+        { surface: "sitter_page_report", maxRequests: 5, windowSeconds: 3600, enabled: true },
+        { surface: "waitlist", maxRequests: 5, windowSeconds: 3600, enabled: true },
       ]),
       qrAlerts: this.qrAlerts(),
       blocks: [
@@ -1125,7 +1115,6 @@ export class DemoRepository implements AdminRepository {
   }
 
   async settings(): Promise<SettingsData> {
-    const c = await this.content();
     this.adminsState ??= [
       { id: "ad1", email: "uzair@pawcare.example", name: "Uzair Ali", role: "owner", active: true, mfa: true, lastActive: today() },
       { id: "ad2", email: "vet.reviewer@example.co.uk", name: "Dr Ana Patel (vet reviewer)", role: "content", active: true, mfa: true, lastActive: addDays(today(), -5) },
@@ -1142,8 +1131,6 @@ export class DemoRepository implements AdminRepository {
         P("Manage admins", false, false, false), P("Read the whole audit log", false, false, true),
         P("Edit prices — nobody; stores own prices", false, false, false),
       ],
-      flags: c.flags, announcements: c.announcements,
-      maintenance: { enabled: this.maintenanceState.enabled, message: this.maintenanceState.message, minVersion: this.maintenanceState.minVersion },
       integrations: [
         { name: "Supabase", purpose: "Database, auth (TOTP), storage, Edge Functions", status: "not_connected", detail: "Project not created yet — Frankfurt (eu-central-1) when it is. Demo mode until then." },
         { name: "RevenueCat", purpose: "Store products, entitlements, revenue, refunds", status: "not_connected", detail: "No keys yet. Prices and revenue stay blank rather than invented." },
@@ -1180,12 +1167,6 @@ export class DemoRepository implements AdminRepository {
     if (u.plan === "free") u.plan = "trial";
     this.log("entitlement.trial_extension", "user", u.name, reason, undefined, `+${days} days`);
   }
-  async saveOfferConfig(cfg: OfferConfig) {
-    if (cfg.trialDays < 0 || cfg.trialDays > 90) throw new Error("Trial length must be 0–90 days.");
-    if (cfg.freePetLimit < 1) throw new Error("The free plan covers at least one pet.");
-    this.log("offering.config", "offer_config", "paywall", null, JSON.stringify(this.offerState), JSON.stringify(cfg));
-    this.offerState = { ...cfg };
-  }
   async createPromo(code: string, description: string, expires: string) {
     await this.subscriptions({ start: DATA_START, end: addDays(today(), 1) });
     if (this.promosState!.some((x) => x.code === code.toUpperCase())) throw new Error("That code already exists.");
@@ -1198,24 +1179,22 @@ export class DemoRepository implements AdminRepository {
   }
   async checkPriceSync() {
     this.log("offering.sync_check", "store_product", "all", null);
-    return "Checked just now: RevenueCat isn't connected, so there's no live sync to compare against. The prices shown are the planned launch prices (£4.99 / £29.99 / £79.99, € equivalents in Ireland) — they'll be confirmed by the stores once RevenueCat is wired up.";
+    return "Checked just now: RevenueCat isn't connected, so there's no live sync to compare against. £4.99 and £29.99 are targets (£/€ in Ireland), the Lifetime target isn't set yet, and the stores confirm all of it once RevenueCat is wired up.";
   }
   async saveAnnouncement(a: Omit<Announcement, "id"> & { id?: string }) {
-    const c = await this.content();
-    if (a.id) { const x = c.announcements.find((y) => y.id === a.id); if (x) Object.assign(x, a); }
-    else c.announcements.unshift({ ...a, id: `an-${++this.counter}` });
-    this.log("announcement.save", "announcement", a.title, null);
-  }
-  async setMaintenance(m: { enabled: boolean; message: string; minVersion: string; forceBelow: string }) {
-    this.maintenanceState = { ...m };
-    const c = await this.content(); c.maintenance = this.maintenanceState;
-    this.log(m.enabled ? "maintenance.on" : "maintenance.update", "app_config", "maintenance", m.message || null, undefined, `min ${m.minVersion} · force below ${m.forceBelow}`);
+    this.store().saveAnnouncement(a);
   }
   async markReferenceChecked(id: string) {
-    const items = await this.reference(); const it = items.find((x) => x.id === id); if (!it) return;
+    const items = await this.reference(); const it = items.find((x) => x.id === id);
+    if (!it) throw new Error("Reference row not found");
+    if (it.kind === "symptom_guide")
+      throw new Error("Symptom guides can't be marked checked without the reviewing vet named — send it for vet review instead");
+    if (!it.sourceUrl)
+      throw new Error("This row has no source link yet, so there's nothing to check it against — add the source URL first");
     it.checkedOn = today(); it.stale = false;
-    it.history.unshift({ at: today(), by: "Uzair (demo)", action: `Re-checked against ${it.source}` });
-    this.log("reference.checked", it.kind, it.title, null);
+    if (it.vaccine) it.vaccine.checkedOn = today();
+    it.history.unshift({ at: today(), by: "Uzair (demo)", action: `Re-checked against ${it.sourceUrl}` });
+    this.log("reference.checked", it.kind === "vaccine" ? "vaccine_catalogue" : it.kind, it.title, `Re-checked against ${it.sourceUrl}`);
   }
   async cleanPushTokens() { const n = this.staleTokens; this.staleTokens = 0; this.log("messaging.clean_tokens", "devices", `${n} stale tokens`, null); return n; }
   async createCampaign(name: string, audience: string) {
@@ -1223,6 +1202,11 @@ export class DemoRepository implements AdminRepository {
     this.campaignsState!.unshift({ id: `c-${++this.counter}`, name, status: "draft", audience, approver: null, scheduled: null });
     this.log("campaign.create", "campaign", name, "Draft — needs a named approver before any send");
   }
-  async saveRateLimits(rules: Trust["rules"]) { this.rulesState = rules.map((r) => ({ ...r })); this.log("trust.rate_limits", "gateway", "rate limits", null, undefined, rules.map((r) => `${r.surface}: ${r.limit} ${r.window}`).join(" · ")); }
+  async saveRateLimits(rules: Trust["rules"]) {
+    checkRateLimits(rules);
+    const before = JSON.stringify(this.rulesState ?? []);
+    this.rulesState = rules.map((r) => ({ ...r }));
+    this.log("trust.rate_limits_saved", "rate_limit_rules", "rate limits", null, before, JSON.stringify(rules));
+  }
   async scheduleRestoreTest(date: string) { this.restoreScheduled = date; this.log("operations.restore_test_scheduled", "backup", date, null); }
 }
