@@ -1,5 +1,5 @@
 "use client";
-// Payments: what PawCare owns (the offering, where Premium is pitched, comp
+// Payments: what Pet365 owns (the offering, where Premium is pitched, comp
 // grants) beside what the stores own (every price, every refund, revenue).
 // Money never mixes currencies here, a target never dresses as a price, and
 // a control with nothing real behind it explains itself instead of saving.
@@ -101,7 +101,7 @@ function Offering({ data }: { data: PaymentsData }) {
       <p className="muted small">Trial length is a store introductory offer, so there’s no box for
         it here — the synced length shows beside each storefront above. Promo codes are the same
         story: Apple offer codes and Play promo codes are created in the stores, and there’s
-        deliberately no PawCare code table, because nothing in the app can redeem one. Comp
+        deliberately no Pet365 code table, because nothing in the app can redeem one. Comp
         Premium for a person already works from their user screen, and a grant never edits a
         store row, so an Apple refund can’t eat a support comp.</p>
       {err && <Notice tone="red">{err}</Notice>}
@@ -122,7 +122,7 @@ function ByCountry({ data, countries, flagsWritable }: {
     || data.subscribersByCountry.some((s) => s.country === c.code));
   return <>
     <Notice tone="teal"><b>Gate the pitch, and possibly the price, by country.</b> At £4.99
-      PawCare sits above the records norm, which is defensible only where the pack and travel
+      Pet365 sits above the records norm, which is defensible only where the pack and travel
       prep exist. Full pitch names travel countdowns and booklet names; soft sells the
       household and the record and mustn’t imply verified local guidance; hidden leaves Premium
       in Settings with nothing pitching it. Where Premium isn’t sellable, the app shows no buy

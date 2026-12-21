@@ -101,7 +101,7 @@ export default function UsersPage() {
         <button className="btn small" disabled={!data?.length} onClick={async () => {
           // Audit first: if the audit write fails, no file appears.
           await repo().logExport(`users directory (${data!.length} rows, current filters)`);
-          downloadCsv("pawcare-users.csv", ["name","email","country","pets","plan","status","signed_up","last_active"],
+          downloadCsv("pet365-users.csv", ["name","email","country","pets","plan","status","signed_up","last_active"],
             data!.map((u) => [u.name, u.email, u.country, u.pets, u.plan, u.status, u.signedUp, u.lastActive]));
           toast("Export ready", `${data!.length} rows — the export is in the audit log under your name.`);
         }}>Export CSV</button>

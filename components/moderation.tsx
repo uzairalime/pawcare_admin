@@ -270,7 +270,7 @@ export function ImpactPreview({ impact }: { impact: DeletionImpact }) {
           : "Owner wins — the owner's choice stands"}</span>
     </div>
     {sub?.storeKeepsBilling && <Notice tone="amber">
-      <b>The store keeps billing.</b> Deleting the PawCare account doesn&apos;t cancel an Apple or
+      <b>The store keeps billing.</b> Deleting the Pet365 account doesn&apos;t cancel an Apple or
       Google subscription, so the notice has to carry the cancellation route. Nobody should find this
       out from a bank statement.</Notice>}
   </>;

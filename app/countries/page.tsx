@@ -73,7 +73,7 @@ function Registry({ data, onOpen }: { data: GlobalData; onOpen: (code: string) =
   return <>
     <Notice tone="teal"><b>Presence claims nothing clinical.</b> Every ISO code is in the
       registry so the picker can offer it; tier, store availability and promised support
-      are separate switches, and only the store one puts PawCare in front of strangers.
+      are separate switches, and only the store one puts Pet365 in front of strangers.
       Guidance is computed from published rows, so promoting a tier without content
       changes a label and nothing an owner is told.</Notice>
     <div className="filters">

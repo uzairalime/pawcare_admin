@@ -106,7 +106,7 @@ const seedLegal = (): LegalProfile[] => [
     withdrawalLabel: "Withdraw from contract here",
     notes: "Regulator stays generic until a country pack names its own. Germany has two buttons, not one." }),
   lp({ key: "universal", name: "Everywhere else",
-    notes: "GDPR-grade rights by PawCare choice, not by local law. No statutory cooling-off is claimed; the goodwill promise applies." }),
+    notes: "GDPR-grade rights by Pet365 choice, not by local law. No statutory cooling-off is claimed; the goodwill promise applies." }),
 ];
 
 export class DemoGlobalRepository implements GlobalRepository {

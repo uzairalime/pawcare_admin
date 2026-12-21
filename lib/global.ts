@@ -203,7 +203,7 @@ export function fmtMoney(amount: number | null | undefined, currency: string | n
 }
 
 /** Every ISO code Intl recognises, for the add-country picker. The registry
- *  decides what’s valid for PawCare; this only stops typos at the door. */
+ *  decides what’s valid for Pet365; this only stops typos at the door. */
 export function allCountryCodes(): string[] {
   const out: string[] = [];
   for (let a = 65; a <= 90; a++) for (let b = 65; b <= 90; b++) {

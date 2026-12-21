@@ -90,7 +90,7 @@ export class SupabaseRepository implements AdminRepository {
     for (const f of existing?.all ?? []) {
       if (f.factor_type === "totp" && f.status !== "verified") await this.db.auth.mfa.unenroll({ factorId: f.id });
     }
-    const { data, error } = await this.db.auth.mfa.enroll({ factorType: "totp", friendlyName: "PawCare admin" });
+    const { data, error } = await this.db.auth.mfa.enroll({ factorType: "totp", friendlyName: "Pet365 admin" });
     if (error) throw new Error(error.message);
     return { factorId: data.id, qrCode: data.totp.qr_code, secret: data.totp.secret };
   }
@@ -1208,7 +1208,7 @@ export class SupabaseRepository implements AdminRepository {
     // The person has to exist as a real account first; then this is one RPC.
     const people = await this.users({});
     const person = people.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
-    if (!person) throw new Error(`${email} doesn't have a PawCare account yet. They need to sign in to the app (or this panel) once with an email code, then you can add them here.`);
+    if (!person) throw new Error(`${email} doesn't have a Pet365 account yet. They need to sign in to the app (or this panel) once with an email code, then you can add them here.`);
     await this.rpc("admin_upsert_admin", { p_user_id: person.id, p_email: person.email,
       p_display_name: person.name, p_role: role, p_is_active: active });
   }

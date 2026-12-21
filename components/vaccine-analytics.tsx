@@ -1,7 +1,7 @@
 "use client";
 // Where reminder dates come from, from admin_vaccine_source_stats.
 //
-// The flow has one main job — leave the owner with a date PawCare can
+// The flow has one main job — leave the owner with a date Pet365 can
 // remind from, ideally the one the vet wrote — so this card leads with
 // the failure share rather than burying it in a breakdown. Everything is
 // an aggregate count; no pet, owner or medical record is reachable from
@@ -117,7 +117,7 @@ export function VaccineAnalyticsCard() {
                   {noDate.toLocaleString()} of {bucket.total.toLocaleString()} records
                   ({noDatePct}%) {viewWords} have no reminder date at all.
                 </b>{" "}
-                That&apos;s the flow failing its main job: PawCare has nothing to remind
+                That&apos;s the flow failing its main job: Pet365 has nothing to remind
                 from, so the next booster depends on the owner remembering by themselves.
                 {bucket.bySource.general_guidance > bucket.bySource.country_schedule && (
                   <> General guidance is also out-answering the country schedules here,

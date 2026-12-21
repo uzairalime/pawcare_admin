@@ -35,7 +35,7 @@ export function RefundsView() {
   return <>
     <DemoNotice what="refunds" />
     <Notice tone="teal">
-      <b>The stores move the money; we work the cases.</b> There&apos;s no refund button in PawCare and
+      <b>The stores move the money; we work the cases.</b> There&apos;s no refund button in Pet365 and
       there won&apos;t be one in v1, because Apple and Google decide refunds on their own rails.
       Records are never deleted whatever happens to the money — a refund ends Premium, and the pets,
       medical history, photos and reminders carry on.
@@ -68,7 +68,7 @@ export function RefundsView() {
       { key: "summary" as const, label: "Summary" },
     ]} />
 
-    {tab === "requests" && <Card title="Requests made to PawCare directly" accent="#D64545">
+    {tab === "requests" && <Card title="Requests made to Pet365 directly" accent="#D64545">
       <p className="muted small" style={{ marginTop: 0 }}>
         This is also the online withdrawal route. Deadlines are computed in SQL from config, so the
         countdown here can&apos;t drift from the law: the window runs from purchase, and a withdrawal
@@ -132,7 +132,7 @@ export function RefundsView() {
             </div>
           </div>)}
       <p className="muted small">
-        One flag deserves its honesty up front: family entitlement can&apos;t leak through PawCare,
+        One flag deserves its honesty up front: family entitlement can&apos;t leak through Pet365,
         because Premium is per person. That check looks for the real leak — one store transaction
         entitling a household member after the payer&apos;s refund.
       </p>
@@ -183,7 +183,7 @@ function RequestRow({ r, notices, events, canManage }: { r: RefundCase; notices:
   const googleSteps = [
     "Find the transaction in RevenueCat and copy the Play order ID — don't refund from a name alone.",
     "In Play Console, open the order and check the amount, currency and period match this request.",
-    "Issue the refund there, and revoke the entitlement if Play asks. PawCare can't do either from here.",
+    "Issue the refund there, and revoke the entitlement if Play asks. Pet365 can't do either from here.",
     "Wait for the webhook, then link the ledger event below. If it doesn't arrive, reconciliation will flag it.",
     "Tell the customer the records and reminders carry on free, and when the store says the money lands.",
   ];

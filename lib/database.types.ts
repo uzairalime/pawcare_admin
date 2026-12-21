@@ -1,4 +1,4 @@
-// PawCare Admin — database types, generated from the v3.2 schema catalogue.
+// Pet365 Admin — database types, generated from the v3.2 schema catalogue.
 // Regenerate after schema changes (see functions/README.md); don't hand-edit
 // columns, or the panel and the database will start telling different stories.
 //

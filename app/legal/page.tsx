@@ -86,7 +86,7 @@ function Overview({ data, active, onPick, dirty }: {
           <p className="small" style={{ margin: "7px 0 0", textAlign: "left" }}>
             {d.requiresAcceptance
               ? <><b>{d.acceptedCurrent}</b> accepted the current version · <b>{d.acceptedEver}</b> ever</>
-              : <span className="muted">No acceptance — it&apos;s a promise PawCare makes</span>}
+              : <span className="muted">No acceptance — it&apos;s a promise Pet365 makes</span>}
             {drafts.length > 0 && published ? <span className="muted"> · {drafts.length} draft waiting</span> : null}
           </p>
         </button>;
@@ -292,7 +292,7 @@ function DocumentEditor({ doc, data, forms, setForms, selected, setSelected }: {
       {mode === "write" && editable
         ? <textarea className="legal-editor" value={form.bodyMarkdown} rows={24} spellCheck
             aria-label={`${doc.title} Markdown`}
-            placeholder={"# PawCare terms of service\n\nPaste the solicitor-checked text here, in Markdown."}
+            placeholder={"# Pet365 terms of service\n\nPaste the solicitor-checked text here, in Markdown."}
             onChange={(e) => set({ bodyMarkdown: e.target.value })} />
         : <div className="legal-preview">
             {form.bodyMarkdown.trim() ? <Markdown source={form.bodyMarkdown} />

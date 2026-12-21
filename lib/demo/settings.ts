@@ -35,7 +35,7 @@ function demoConfig(): AppConfig {
     privacy_email: "privacy@pawcare.example",
     support_hours: "Monday to Friday, 9am–5pm UK/Ireland time (demo)",
     website: "https://pawcare.example",
-    company_name: "PawCare Ltd (demo)",
+    company_name: "Pet365 (demo)",
     company_address: "1 Demo Street, London (demo address)",
   };
   c.legal = {
@@ -46,7 +46,7 @@ function demoConfig(): AppConfig {
   return c;
 }
 
-const DEMO_TERMS = `# PawCare terms of service — demo text
+const DEMO_TERMS = `# Pet365 terms of service — demo text
 
 > **This is demo text, and it says so on purpose.** No real terms exist
 > yet. This version is here so the panel and the app can show a published
@@ -75,7 +75,7 @@ text. Try publishing the privacy draft in this demo: the panel explains
 what's missing, and the database would refuse it anyway.
 `;
 
-const DEMO_REFUND_DRAFT = `# PawCare refund policy
+const DEMO_REFUND_DRAFT = `# Pet365 refund policy
 
 > **DRAFT — demo copy of the shape, not the real policy.** The real draft
 > is 13,917 characters from docs/refund-policy.md, unchecked, with its
@@ -146,7 +146,7 @@ export class DemoSettingsStore {
         severity: "info", countries: ["GB", "IE"], minAppVersion: null, maxAppVersion: null,
         linkUrl: null, starts: addDays(today(), -4), ends: addDays(today(), 20), status: "published" },
       { id: "an-demo-2", title: "Planned maintenance window (demo draft)",
-        body: "PawCare will be read-only for about an hour while we move the database. Reminders still fire.",
+        body: "Pet365 will be read-only for about an hour while we move the database. Reminders still fire.",
         severity: "warning", countries: [], minAppVersion: null, maxAppVersion: null,
         linkUrl: null, starts: addDays(today(), 14), ends: addDays(today(), 16), status: "draft" },
     ];

@@ -302,7 +302,7 @@ const NOT_SETTINGS: [string, string][] = [
   ["Store prices and trial length",
     "Apple and Google own the amounts and the introductory offer. This panel displays the synced offering and controls which products are offered; it doesn't get a price box, and the trial-days box that used to sit in Subscriptions is gone because the app never showed it. Change prices in App Store Connect and Play Console, then check the sync in Subscriptions."],
   ["An SOS number",
-    "There isn't one, on purpose. SOS is the owner's own clinic, saved on their phone so it works offline and during maintenance, or a clean empty state inviting them to add one. A PawCare-wide number standing in for a clinic we don't know could send somebody to the wrong place at 2am, so SQL rejects a sos section outright."],
+    "There isn't one, on purpose. SOS is the owner's own clinic, saved on their phone so it works offline and during maintenance, or a clean empty state inviting them to add one. A Pet365-wide number standing in for a clinic we don't know could send somebody to the wrong place at 2am, so SQL rejects a sos section outright."],
   ["Credentials and secrets",
     "Brevo, cron, HMAC, RevenueCat and push keys live in Edge Function secrets. The panel shows integration status only, and no key ever comes through chat or a form here."],
   ["Row-level security, TOTP and break-glass",

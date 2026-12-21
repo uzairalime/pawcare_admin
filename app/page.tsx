@@ -16,7 +16,7 @@ export default function OverviewPage() {
   const h = data?.headline;
   return (
     <Page title="Overview"
-      sub={`How PawCare is doing for ${label}. Everything here except the current-state card recomputes with the date range at the top, and every stats module reads that same range.`}>
+      sub={`How Pet365 is doing for ${label}. Everything here except the current-state card recomputes with the date range at the top, and every stats module reads that same range.`}>
       {loading || !data || !h ? <Loading error={error} /> : <>
         <div className="kpis">
           <div className="kpi"><span className="kpi-label">Registered users</span><strong>{h.registered.toLocaleString()}</strong>

@@ -82,7 +82,7 @@ export default function SupportPage() {
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       const a = document.createElement("a");
       a.href = url;
-      a.download = `pawcare-waitlist-${range.start}-to-${range.end}.csv`;
+      a.download = `pet365-waitlist-${range.start}-to-${range.end}.csv`;
       document.body.appendChild(a);
       a.click();
       a.remove();

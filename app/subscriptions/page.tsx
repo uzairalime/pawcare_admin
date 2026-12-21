@@ -1,6 +1,6 @@
 "use client";
 // Subscriptions: Apple and Google own the prices, RevenueCat owns revenue,
-// and this panel only controls what PawCare offers. When RevenueCat isn’t
+// and this panel only controls what Pet365 offers. When RevenueCat isn’t
 // connected, revenue stays "—" rather than becoming an invented number.
 import Link from "next/link";
 import { useMemo, useState } from "react";
@@ -45,7 +45,7 @@ const PRICE_CHECKLIST: { id: string; title: string; detail: string; href?: strin
   {
     id: "decide",
     title: "Decide the price per storefront first",
-    detail: "Every storefront PawCare sells in gets a price somebody chose. Apple equalisation and Play conversion make fine drafts for countries you don't sell in yet; they shouldn't pick the Irish price for you, and Premium stays off sale where there's no pack to justify it. The full checklist is docs/store-setup-global.md, and pitch and sellability live on Payments.",
+    detail: "Every storefront Pet365 sells in gets a price somebody chose. Apple equalisation and Play conversion make fine drafts for countries you don't sell in yet; they shouldn't pick the Irish price for you, and Premium stays off sale where there's no pack to justify it. The full checklist is docs/store-setup-global.md, and pitch and sellability live on Payments.",
   },
   {
     id: "apple-existing",
@@ -74,12 +74,12 @@ const PRICE_CHECKLIST: { id: string; title: string; detail: string; href?: strin
   {
     id: "promise",
     title: "Re-check the free promise before anything ships",
-    detail: "Reminders stay free and records are never locked, whatever the Premium price becomes. If a price change only works by moving care behind the paywall, it isn’t a price change PawCare can make.",
+    detail: "Reminders stay free and records are never locked, whatever the Premium price becomes. If a price change only works by moving care behind the paywall, it isn’t a price change Pet365 can make.",
   },
   {
     id: "comms",
     title: "Write the owner-facing explanation",
-    detail: "Plain words, ahead of the store notification: what changes, when, who keeps their old price, and what stays free either way. Owners should hear it from PawCare first.",
+    detail: "Plain words, ahead of the store notification: what changes, when, who keeps their old price, and what stays free either way. Owners should hear it from Pet365 first.",
   },
   {
     id: "sync",
@@ -215,7 +215,7 @@ export default function SubscriptionsPage() {
               </div>
               <p className="muted small">
                 A billing issue or grace period usually means an expired card, not a lost
-                owner — the store is already retrying. PawCare keeps reminders running
+                owner — the store is already retrying. Pet365 keeps reminders running
                 throughout, so a pet’s dose never waits on a payment method.
               </p>
               <div className="row">
@@ -358,7 +358,7 @@ export default function SubscriptionsPage() {
                 </Table>
               ) : <Empty text="No trials running right now." />}
               <p className="muted small">
-                Store trials convert or lapse in the store. PawCare doesn’t charge anyone
+                Store trials convert or lapse in the store. Pet365 doesn’t charge anyone
                 itself, so there’s no “extend trial” button here — an apology or a pilot
                 thank-you goes out as a grant instead.
               </p>

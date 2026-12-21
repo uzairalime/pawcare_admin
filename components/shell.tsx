@@ -60,7 +60,7 @@ function Chrome({ children }: { children: ReactNode }) {
   if (!session) return <div className="empty" style={{ margin: 40 }}>Checking your session…</div>;
   return <div className="shell">
     <aside className={`side${open ? " open" : ""}`}>
-      <div className="brand"><span className="paw">🐾</span><span>PawCare<small>Admin Panel</small></span></div>
+      <div className="brand"><span className="paw">🐾</span><span>Pet365<small>Admin Panel</small></span></div>
       {NAV.map((g) => <div key={g.group}><div className="nav-group">{g.group}</div>
         {g.items.map(([href, label, ico]) => <Link key={href} href={href} onClick={() => setOpen(false)}
           className={`nav-item${path === href || (href !== "/" && path.startsWith(href)) ? " on" : ""}`}>

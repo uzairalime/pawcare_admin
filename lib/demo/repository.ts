@@ -343,7 +343,7 @@ export class DemoRepository implements AdminRepository {
       tickets: (await this.support({ start: DATA_START, end: addDays(today(), 1) })).tickets.filter((t) => t.userId === id),
       activity: bucket({ start: addDays(today(), -29), end: addDays(today(), 1) }, (d) => Math.round(rng(daySeed(d + id))() * 6)),
       subscription: u.plan === "free" ? null : { plan: u.plan === "lifetime" ? "Lifetime" : u.plan === "comp" ? "Comp Premium" : "Premium yearly",
-        store: u.plan === "comp" ? "PawCare grant" : r() < 0.62 ? "Apple" : "Google", status: u.plan === "trial" ? "trial" : "active",
+        store: u.plan === "comp" ? "Pet365 grant" : r() < 0.62 ? "Apple" : "Google", status: u.plan === "trial" ? "trial" : "active",
         started: u.premiumAt, renews: u.plan === "lifetime" ? null : addDays(today(), 40 + Math.floor(r() * 280)) },
       dataRequests: (await this.privacy({ start: DATA_START, end: addDays(today(), 1) })).requests.filter((x) => x.user === u.name),
     };

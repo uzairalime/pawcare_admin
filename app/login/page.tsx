@@ -1,6 +1,6 @@
 "use client";
 // Real admin sign-in, in the order the database insists on: an email code
-// (PawCare accounts have no password unless someone set one, though that
+// (Pet365 accounts have no password unless someone set one, though that
 // route stays available), then an authenticator code, because every admin
 // check in Postgres demands aal2. First time through, this screen enrols
 // the authenticator itself — Supabase has no "ask the owner to enrol you"
@@ -85,7 +85,7 @@ export default function LoginPage() {
   return (
     <div className="login-wrap"><div className="login">
       <div className="brand" style={{ padding: "0 0 6px" }}>
-        <span className="paw">🐾</span><span>PawCare<small>Admin</small></span>
+        <span className="paw">🐾</span><span>Pet365<small>Admin</small></span>
       </div>
 
       {step === "email" && (<>
@@ -99,7 +99,7 @@ export default function LoginPage() {
         <form onSubmit={submitEmail}>
           <div className="field"><label htmlFor="email">Email</label>
             <input id="email" type="email" autoComplete="username" required autoFocus
-              value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@pawcare.app" /></div>
+              value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" /></div>
           {usePassword && <div className="field"><label htmlFor="password">Password</label>
             <input id="password" type="password" autoComplete="current-password" required
               value={password} onChange={(e) => setPassword(e.target.value)} /></div>}

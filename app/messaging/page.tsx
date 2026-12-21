@@ -16,7 +16,7 @@ type Tab = "reminders" | "campaigns";
 const GUARDRAILS = [
   {
     title: "Marketing consent only",
-    detail: "The audience is built from recorded consent, not from “has an account”. Owning a pet in PawCare isn’t permission to sell to someone.",
+    detail: "The audience is built from recorded consent, not from “has an account”. Owning a pet in Pet365 isn’t permission to sell to someone.",
   },
   {
     title: "A named approver, every time",
@@ -76,7 +76,7 @@ export default function MessagingPage() {
       <Grid cols={2}>
         <Card title="🔔 Reminders — transactional" accent="#F07D1A">
           <p style={{ margin: 0 }}>
-            Dose, vaccine, travel and appointment reminders an owner asked PawCare to send.
+            Dose, vaccine, travel and appointment reminders an owner asked Pet365 to send.
             Free on every plan, time-critical, and never held up by anything marketing is
             doing. A failure here is a care problem, not a deliverability statistic.
           </p>
@@ -122,7 +122,7 @@ export default function MessagingPage() {
               <b>{doseFailures} dose reminder{doseFailures === 1 ? "" : "s"} failed in this range.</b>{" "}
               Most push failures are dead device tokens after a reinstall or a new phone, so
               the fix is usually a fresh token on next launch rather than anything an admin
-              can force. What matters is that the owner isn’t left thinking PawCare has them
+              can force. What matters is that the owner isn’t left thinking Pet365 has them
               covered when it hasn’t — the app should say reminders are off on this device.
             </Notice>
           )}
@@ -233,7 +233,7 @@ export default function MessagingPage() {
                   </tr>
                 ))}
               </Table>
-            ) : <Empty text="No campaigns yet. PawCare has a launch to announce before it has marketing to send." />}
+            ) : <Empty text="No campaigns yet. Pet365 has a launch to announce before it has marketing to send." />}
           </Card>
           <div style={{ height: 16 }} />
 

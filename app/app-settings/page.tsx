@@ -187,7 +187,7 @@ function Editor({ data, tab, setTab }: {
           </p>
           <p className="small muted" style={{ marginBottom: 0 }}>
             Somebody who hasn&apos;t added a clinic gets a clean empty state inviting them to add
-            one. A PawCare-wide fallback number could send them to the wrong place at 2am, which
+            one. A Pet365-wide fallback number could send them to the wrong place at 2am, which
             is why <code>admin_save_settings()</code> rejects a <code>sos</code> section rather
             than storing one.
           </p>
@@ -282,7 +282,7 @@ function Editor({ data, tab, setTab }: {
         tasks, QR scans, sitter concerns and bonding dates have no lead time: they&apos;re due
         when they&apos;re due, or they just happened.
       </Notice>
-      <Card title="When PawCare speaks up" accent="#E8B33C">{renderFields("reminders")}</Card>
+      <Card title="When Pet365 speaks up" accent="#E8B33C">{renderFields("reminders")}</Card>
     </>}
 
     {tab === "trust" && <>

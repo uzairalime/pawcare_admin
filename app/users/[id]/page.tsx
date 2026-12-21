@@ -94,7 +94,7 @@ function SensitivePanel({ pet, grant, onRevoke, onExpire }: {
       <p className="muted small" style={{ marginTop: 0 }}>
         Read-only, like everything under this grant — there&apos;s no admin path that
         edits an owner&apos;s medical record, and there shouldn&apos;t be. The pill says
-        where each reminder date came from, because a date PawCare suggested
+        where each reminder date came from, because a date Pet365 suggested
         isn&apos;t a date a vet wrote.
       </p>
       {(grant.vaccines ?? []).length === 0 ? <Empty text="No vaccine records for this pet." /> : (
@@ -171,7 +171,7 @@ function PetDetail({ pet, detail, grant, setGrant, clearGrant }: {
           <div><span>Born</span><b style={{ fontSize: 16 }}>{fmtDate(pet.born)}</b></div>
           <div><span>Neutered</span><b style={{ fontSize: 16 }}>{pet.neutered ? "Yes" : "No"}</b></div>
           <div><span>Microchip</span><b style={{ fontSize: 16 }}>{grant ? grant.microchipFull : pet.microchipMasked}</b></div>
-          <div><span>Added to PawCare</span><b style={{ fontSize: 16 }}>{fmtDate(pet.createdAt)}</b></div>
+          <div><span>Added to Pet365</span><b style={{ fontSize: 16 }}>{fmtDate(pet.createdAt)}</b></div>
           <div><span>Next due</span><b style={{ fontSize: 16 }}>{dueLabel(pet.nextDue)}</b></div>
           <div><span>Colour</span><b style={{ fontSize: 16 }}>{pet.colour ?? "—"}</b></div>
           <div><span>Weight</span><b style={{ fontSize: 16 }}>{pet.weightKg != null ? `${pet.weightKg} kg` : "—"}</b></div>
@@ -536,7 +536,7 @@ function TrialModal({ name, onClose, onDone }: { name: string; onClose: () => vo
       <div className="row">{[7, 14, 30].map((d) => <button key={d} className={`btn small${days === d ? " primary" : ""}`} onClick={() => setDays(d)}>+{d} days</button>)}</div></div>
     <div className="field"><label>Reason (required — audited)</label>
       <textarea rows={3} autoFocus value={reason} onChange={(e) => setReason(e.target.value)} /></div>
-    <p className="muted small">Store trials still convert or lapse in the store — this is a PawCare grant on top, so nobody gets charged by surprise.</p>
+    <p className="muted small">Store trials still convert or lapse in the store — this is a Pet365 grant on top, so nobody gets charged by surprise.</p>
     <ModalForm onClose={onClose} label={`Extend by ${days} days`} disabled={reason.trim().length < 4} submit={() => onDone(days, reason.trim())} />
   </Modal>;
 }

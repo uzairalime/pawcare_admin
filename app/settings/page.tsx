@@ -141,7 +141,7 @@ function AuditTab() {
       {(q || actor !== "all") && <button className="btn small" onClick={() => { setQ(""); setActor("all"); }}>Clear filters</button>}
       <button className="btn small" disabled={!shown.length} onClick={async () => {
         await repo().logExport(`audit log (${shown.length} entries, ${label})`);
-        downloadCsv("pawcare-audit-log.csv", ["when","who","action","target_type","target","reason","before","after"],
+        downloadCsv("pet365-audit-log.csv", ["when","who","action","target_type","target","reason","before","after"],
           shown.map((a) => [a.at, a.actor, a.action, a.targetType, a.target, a.reason ?? "", a.before ?? "", a.after ?? ""]));
         toast("Audit log exported", "The export itself just became an audit entry, which is as it should be.");
       }}>Export CSV</button>

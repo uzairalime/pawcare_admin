@@ -4,9 +4,9 @@ import { Shell } from "@/components/shell";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "PawCare Admin",
+  title: "Pet365 Admin",
   description:
-    "Internal admin for PawCare — users, analytics, subscriptions, support, privacy and operations. Access needs the admin allowlist plus a TOTP-verified session.",
+    "Internal admin for Pet365 — users, analytics, subscriptions, support, privacy and operations. Access needs the admin allowlist plus a TOTP-verified session.",
   robots: { index: false, follow: false },
 };
 

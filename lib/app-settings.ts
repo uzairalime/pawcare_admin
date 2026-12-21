@@ -248,7 +248,7 @@ export const SETTING_FIELDS: SettingField[] = [
     help: "Where finder and sitter pages live. Empty means those pages don't exist yet, and the app says the link isn't live rather than copying a fake address or drawing a scannable-looking code." }),
   F({ section: "links", key: "invite_expiry_days", tab: "links", label: "Household invites expire after", kind: "int", min: 0, max: 90, unit: "days",
     bounds: "0 (never) or 1 to 90",
-    help: "0 preserves how PawCare has always behaved, so expiry is something you opt into. The deadline is stamped on each invite when it's sent: turning this on doesn't expire invitations already sitting in somebody's inbox." }),
+    help: "0 preserves how Pet365 has always behaved, so expiry is something you opt into. The deadline is stamped on each invite when it's sent: turning this on doesn't expire invitations already sitting in somebody's inbox." }),
   F({ section: "links", key: "sitter_default_days", tab: "links", label: "Sitter link, default length", kind: "int", min: 1, max: 90, unit: "days",
     bounds: "Whole number, 1 to 90, and no more than the maximum",
     help: "What the sitter form starts on. Owners can still pick another length up to the maximum." }),
@@ -277,7 +277,7 @@ export const SETTING_FIELDS: SettingField[] = [
     help: "Worked out from what's left and how fast it's being used, then warned this far ahead." }),
   F({ section: "reminders", key: "trip_window_close_warn_hours", tab: "reminders", label: "Travel window closing warning", kind: "int", min: 1, max: 168, unit: "hours",
     bounds: "Whole number, 1 to 168 hours",
-    help: "How close a certificate or treatment window can get to closing before PawCare says something louder. The windows themselves are law, and they live in Reference Data with named reviewers — not here." }),
+    help: "How close a certificate or treatment window can get to closing before Pet365 says something louder. The windows themselves are law, and they live in Reference Data with named reviewers — not here." }),
 
   // Trust and safety — consequence copy from the contract, verbatim where
   // it gives it. Bounds encode the law and the approved rules.
@@ -608,7 +608,7 @@ export function checkRateLimits(rules: RateLimitRule[]): void {
   if (!rules.length) throw new Error("Rate limits must be a non-empty list of rules");
   for (const r of rules) {
     if (r.surface === "otp")
-      throw new Error("The otp surface isn't ours to tune — Supabase Auth owns email-code rate limits, and no PawCare code checks this row. Leave it out of the save");
+      throw new Error("The otp surface isn't ours to tune — Supabase Auth owns email-code rate limits, and no Pet365 code checks this row. Leave it out of the save");
     if (!(r.surface in RATE_SURFACES))
       throw new Error(`Unknown rate-limit surface ${r.surface} — surfaces come from the gateway, not the panel`);
     if (!Number.isInteger(r.maxRequests) || !Number.isInteger(r.windowSeconds)

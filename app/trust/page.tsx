@@ -151,7 +151,7 @@ function RateLimits({ rules: initial }: { rules: RateLimitRule[] }) {
     <div className="locked" style={{ marginTop: 14 }}>
       <b className="small">There&apos;s no email-code limit here</b>
       <p className="muted small" style={{ margin: "6px 0 0" }}>
-        An <code>otp</code> row still exists in the table and no PawCare code checks it, because
+        An <code>otp</code> row still exists in the table and no Pet365 code checks it, because
         Supabase Auth owns code length, expiry and rate limits. The old editor offered it anyway,
         which meant a save that changed nothing; SQL now refuses a payload carrying it, and this
         screen never sends one. Tune email codes in the Supabase Auth settings.

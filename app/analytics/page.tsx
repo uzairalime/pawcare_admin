@@ -88,7 +88,7 @@ export default function AnalyticsPage() {
             <Funnel steps={data.funnel} />
           </Card>
           <Card title="Care funnel" accent="#1FA8A0">
-            <p className="muted small" style={{ marginTop: 0 }}>Whether PawCare becomes a habit: a reminder sent, delivered, care logged again. This predicts renewal better than signups do.</p>
+            <p className="muted small" style={{ marginTop: 0 }}>Whether Pet365 becomes a habit: a reminder sent, delivered, care logged again. This predicts renewal better than signups do.</p>
             {data.careFunnel.length ? <Funnel steps={data.careFunnel} /> : <Empty text="No care activity in this range." />}
           </Card>
         </Grid>}

@@ -1,10 +1,15 @@
-# PawCare Admin — the admin website
+# Pet365 Admin — the admin website
 
-The control room for PawCare: users and pets, subscriptions, content and
+The control room for Pet365: users and pets, subscriptions, content and
 contact details, reference data, support, privacy deadlines, trust and
 safety, operations and the audit log. It's a standalone Next.js website,
 deliberately separate from the Flutter consumer app — no admin code, screen
 or credential ever ships inside the app people download.
+
+The product was renamed from PawCare to Pet365 on 21 Dec 2026. User-facing
+copy says Pet365; plumbing identifiers deliberately still say pawcare (this
+folder, the package name, storage keys, store product IDs and the
+`pawcare.example` placeholder the database rejects).
 
 It matches the approved admin prototype section for section. The mapping,
 including the few things that can't match and why, lives in

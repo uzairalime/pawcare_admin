@@ -35,7 +35,7 @@ export interface LegalDraftInput {
 export const LEGAL_BLURB: Record<LegalKey, string> = {
   terms: "Owners accept these, so a material change asks everybody to read the summary and accept again. It never blocks records, SOS or export — somebody who won't accept new terms still gets their dog's vaccination history out.",
   privacy: "Also accepted, and mirrored into consent records with the real version label, so Your Data and the export keep telling the whole story.",
-  refund: "This one doesn't need a tap to be binding. It's a promise PawCare makes, not one owners make, so the app shows it and never gates on it. Google Play wants a written refund policy before launch.",
+  refund: "This one doesn't need a tap to be binding. It's a promise Pet365 makes, not one owners make, so the app shows it and never gates on it. Google Play wants a written refund policy before launch.",
 };
 
 /** The exact placeholder pattern admin_publish_legal() refuses, broken out

@@ -1,7 +1,7 @@
 "use client";
 // The three queues a person actually works: safety cases, appeals and
 // scheduled deletions. Owner controls come first in the product, so what
-// lands here is what needs someone at PawCare — and the case type decides
+// lands here is what needs someone at Pet365 — and the case type decides
 // what this screen is even willing to draw.
 import Link from "next/link";
 import { useState } from "react";

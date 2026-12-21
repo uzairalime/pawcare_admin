@@ -1,4 +1,4 @@
-// PawCare admin domain types. These mirror the tested v3.2 schema's admin
+// Pet365 admin domain types. These mirror the tested v3.2 schema's admin
 // views and RPCs (admin_user_directory, admin_pet_metadata, admin_stats_*,
 // break-glass, audit_log...), not the raw mobile tables. Admins have no
 // direct access to pets/profiles/medical tables — by design there is no

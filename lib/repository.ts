@@ -22,7 +22,7 @@ import { SupabaseRepository } from "./supabase/repository";
 export interface AdminRepository {
   readonly mode: "demo" | "supabase";
   signIn(email: string, password: string): Promise<{ needsTotp: boolean; needsEnrolment: boolean }>;
-  /** The app's own route in: PawCare accounts have no password by default. */
+  /** The app's own route in: Pet365 accounts have no password by default. */
   requestEmailCode(email: string): Promise<void>;
   verifyEmailCode(email: string, code: string): Promise<{ needsTotp: boolean; needsEnrolment: boolean }>;
   /** First admin sign-in enrols the authenticator right on the login screen. */
